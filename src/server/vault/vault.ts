@@ -5,7 +5,12 @@ import { VaultError } from "../errors.ts";
 import { Git, blobId } from "../git/git.ts";
 import { resolveNotePath } from "./paths.ts";
 
-export interface Actor { kind: "web" | "mcp" | "system"; name: string }
+export interface Actor {
+  kind: "web" | "mcp" | "system";
+  name: string;
+  /** Permanent user id, so history still identifies people after a username changes. */
+  userId?: string;
+}
 export interface SaveRequest {
   path: string;
   /** Revision last read by the caller, or null to create a new note. */
@@ -163,7 +168,7 @@ export class Vault {
       if (changed !== `${path}\0`) throw new VaultError("IO_ERROR", "The commit would include unrelated changes.");
       const clean = (s: string) => s.replace(/[\p{Cc}\p{Zl}\p{Zp}]/gu, " ");
       const source = actor.kind === "mcp" ? `mcp (${clean(actor.name)})` : actor.kind;
-      const message = `${source}: ${verb} ${clean(path)}\n\nBranchmark-Actor: ${clean(actor.kind)}/${clean(actor.name)}\nBranchmark-Request: ${clean(requestId)}\n`;
+      const message = `${source}: ${verb} ${clean(path)}\n\nBranchmark-Actor: ${clean(actor.kind)}/${clean(actor.name)}\n${actor.userId ? `Branchmark-User: ${clean(actor.userId)}\n` : ""}Branchmark-Request: ${clean(requestId)}\n`;
       const who = { GIT_AUTHOR_NAME: clean(actor.name).replace(/[<>]/g, "") || "Branchmark", GIT_AUTHOR_EMAIL: `${actor.kind}@branchmark.invalid`,
         GIT_COMMITTER_NAME: "Branchmark", GIT_COMMITTER_EMAIL: "app@branchmark.invalid" };
       const commit = await this.git.text(["commit-tree", tree, "-p", parent], { env: who, input: message });

@@ -35,6 +35,7 @@ Interface mock-up: https://claude.ai/artifact/NgLF3NMiLR2pnqGkdcLp1E
 
 ## Rules for contributors
 
+- Requests reach a vault only through `Vaults.open()`, which checks access every time.
 - Only `Vault.save()` writes notes. Never call `git add` or `git commit` on a vault.
 - Git 2.41 or newer is required, for `--attr-source`.
 - Error messages must not contain absolute paths or note content.

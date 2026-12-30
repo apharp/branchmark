@@ -57,6 +57,16 @@ export class Git {
     return (await this.raw(args, options)).stdout.toString().trim();
   }
 
+  /** Starts a repository with one empty commit, because every save needs a parent. */
+  async init() {
+    await this.raw(["init", "--quiet", "--template=", "--initial-branch=main"]);
+    const tree = await this.text(["mktree"], { input: "" });
+    const who = { GIT_AUTHOR_NAME: "Branchmark", GIT_AUTHOR_EMAIL: "app@branchmark.invalid",
+      GIT_COMMITTER_NAME: "Branchmark", GIT_COMMITTER_EMAIL: "app@branchmark.invalid" };
+    const commit = await this.text(["commit-tree", tree], { env: who, input: "system: create vault\n" });
+    await this.raw(["update-ref", "refs/heads/main", commit]);
+  }
+
   /** Refuses repositories whose own settings could run programs. Run on adoption and at every startup. */
   async assertSafe() {
     const version = (await this.text(["version"])).match(/(\d+)\.(\d+)/);

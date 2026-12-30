@@ -2,7 +2,7 @@
 
 A self-hosted Markdown workspace. Notes stay ordinary files in ordinary folders, every save is a Git commit, and AI clients can read and edit them through MCP.
 
-**Status:** first milestone. The save engine and a one-tool MCP server work and are tested. There is no app to open yet.
+**Status:** first milestone. The save engine, user accounts, private vaults and a one-tool MCP server work and are tested. There is no app to open yet.
 
 ## Develop
 
@@ -19,9 +19,10 @@ Tests create temporary vaults and never touch your notes.
 
 | Path | Purpose |
 | --- | --- |
-| `src/server/vault/` | Saving, crash recovery, path checks |
+| `src/server/auth/` | Users, passwords, vault access, API tokens |
+| `src/server/vault/` | Creating and opening vaults, saving, crash recovery, path checks |
 | `src/server/git/` | Locked-down Git commands |
 | `src/server/edits/` | Applying browser edits to original bytes |
-| `src/server/mcp/` | MCP server and API tokens |
+| `src/server/mcp/` | MCP server |
 | `docs/architecture-v0.3.md` | Original requirements |
 | `docs/decisions.md` | What changed since, and test results |
