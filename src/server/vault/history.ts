@@ -1,0 +1,135 @@
+import { VaultError } from "../errors.ts";
+import type { Git } from "../git/git.ts";
+import { checkPath, locate } from "./paths.ts";
+
+/** One note as it was in one commit. Its path may differ from today's. */
+export interface Version { commit: string; path: string }
+export interface HistoryEntry extends Version {
+  /** Absent from a "deleted" entry's own commit; restore its `previous` version instead. */
+  action: "created" | "edited" | "moved" | "deleted" | "restored";
+  previous: Version | null;
+  time: string;
+  author: string;
+  source: "web" | "mcp" | "system" | "external";
+  userId: string | null;
+  summary: string;
+  /** True when a move was made outside Branchmark and Git only guessed it from similar content. */
+  guessed: boolean;
+}
+
+interface Row { commit: string; parent: string | null; time: string; author: string; message: string; status: string }
+
+async function log(git: Git, from: string, path: string, limit: number): Promise<Row[]> {
+  const { stdout } = await git.raw(["log", "-z", `--max-count=${limit}`, "--no-renames", "--diff-merges=first-parent", "--name-status",
+    "--format=%H%x00%P%x00%at%x00%an%x00%B%x00", from, "--", path]);
+  const parts = stdout.toString().split("\0");
+  const rows: Row[] = [];
+  for (let i = 0; i + 5 < parts.length;) {
+    const [commit, parents, time, author, message] = parts.slice(i, i + 5) as [string, string, string, string, string];
+    i += 5;
+    let status = "";
+    for (; i < parts.length && !/^[0-9a-f]{40}$/.test(parts[i]!); i++) {
+      const letter = parts[i]!.match(/^\n?([A-Z])$/)?.[1];
+      if (letter && parts[i + 1] === path) status = letter;
+      if (letter) i++;
+    }
+    if (status) rows.push({ commit, parent: parents.split(" ")[0] || null, time: new Date(Number(time) * 1000).toISOString(), author, message, status });
+  }
+  return rows;
+}
+
+function trailers(message: string) {
+  return new Map([...message.matchAll(/^Branchmark-(\w+): (.*)$/gm)].map((m) => [m[1]!, m[2]!]));
+}
+
+function movedPaths(message: string): { from: string; to: string } | null {
+  const found = trailers(message);
+  if (found.get("Operation") !== "move") return null;
+  try {
+    const [from, to] = [JSON.parse(found.get("From") ?? ""), JSON.parse(found.get("To") ?? "")];
+    return typeof from === "string" && typeof to === "string" ? { from, to } : null;
+  } catch { return null; }
+}
+
+/** The path as it was before (or after) a move of itself or of a folder above it. */
+const follow = (path: string, from: string, to: string) =>
+  path === from ? to : path.startsWith(`${from}/`) ? to + path.slice(from.length) : null;
+
+/** The other end of a move that added or removed this path in this commit. */
+async function otherEnd(git: Git, row: Row, path: string): Promise<{ path: string; guessed: boolean } | null> {
+  if (!row.parent) return null;
+  const added = row.status === "A";
+  const recorded = movedPaths(row.message);
+  if (recorded) {
+    const other = added ? follow(path, recorded.to, recorded.from) : follow(path, recorded.from, recorded.to);
+    const [old, now] = added ? [other, path] : [path, other];
+    // Anyone can write a commit message, so believe it only when the content agrees.
+    if (old && now) {
+      const blob = await git.blobAt(row.parent, old);
+      if (blob && blob === await git.blobAt(row.commit, now)) return { path: other!, guessed: false };
+    }
+  }
+  if (trailers(row.message).has("Request")) return null; // Branchmark records its own moves
+  const { stdout } = await git.raw(["diff-tree", "-r", "-z", "-M", "--diff-filter=R", "--name-status", row.parent, row.commit]);
+  const parts = stdout.toString().split("\0");
+  for (let i = 0; i + 2 < parts.length; i += 3) {
+    const [, old, now] = parts.slice(i, i + 3) as [string, string, string];
+    if (added && now === path) return { path: old, guessed: true };
+    if (!added && old === path) return { path: now, guessed: true };
+  }
+  return null;
+}
+
+/** A note's commits, newest first, followed back through moves. */
+export async function history(git: Git, path: string, limit: number): Promise<{ entries: HistoryEntry[]; more: boolean }> {
+  checkPath(path, "note");
+  const entries: HistoryEntry[] = [];
+  let from: string | null = await git.text(["rev-parse", "--verify", "HEAD^{commit}"]);
+  walk: while (from && entries.length <= limit) {
+    const rows: Row[] = await log(git, from, path, limit + 1 - entries.length);
+    from = null;
+    for (const row of rows) {
+      const other = row.status === "A" || (row.status === "D" && entries.length) ? await otherEnd(git, row, path) : null;
+      if (row.status === "D" && other) break walk; // an older note that moved away from this path
+      const found = trailers(row.message);
+      const source = found.get("Actor")?.split("/")[0];
+      entries.push({
+        commit: row.commit, path, time: row.time, author: row.author, summary: row.message.split("\n")[0]!,
+        action: other ? "moved" : row.status === "D" ? "deleted" : found.get("Operation") === "restore" ? "restored" : row.status === "A" ? "created" : "edited",
+        previous: row.parent && (row.status !== "A" || other) ? { commit: row.parent, path: other?.path ?? path } : null,
+        source: source === "web" || source === "mcp" || source === "system" ? source : "external",
+        userId: found.get("User") ?? null, guessed: other?.guessed ?? false,
+      });
+      if (other) { from = row.parent; path = other.path; continue walk; }
+    }
+  }
+  return { entries: entries.slice(0, limit), more: entries.length > limit };
+}
+
+/** Finds a version's blob. Only commits in the vault's own history count. */
+async function blobOf(git: Git, { commit, path }: Version): Promise<string> {
+  checkPath(path, "note");
+  const missing = new VaultError("NOT_FOUND", "There is no such version.");
+  if (!/^[0-9a-f]{40}$/.test(commit)) throw missing;
+  const known = await git.raw(["merge-base", "--is-ancestor", commit, "HEAD"], { okCodes: [0, 1, 128] });
+  const file = known.code === 0 ? (await git.files(commit, path)).find((f) => f.path === path) : undefined;
+  if (!file || file.mode === "160000") throw missing;
+  return file.blob;
+}
+
+export const readVersion = async (git: Git, version: Version) =>
+  (await git.raw(["cat-file", "blob", await blobOf(git, version)])).stdout;
+
+/** Line changes between two versions, or up to the note on disk. Null stands for no note. */
+export async function compare(git: Git, older: Version | null, newer: Version | { current: string } | null) {
+  const empty = () => git.text(["hash-object", "-w", "--stdin"], { input: "" });
+  const a = older ? await blobOf(git, older) : await empty();
+  let b: string[];
+  if (newer && "current" in newer) {
+    if (!(await locate(git.root, newer.current, "note")).exists) throw new VaultError("NOT_FOUND", "There is no note at that path.");
+    b = ["--", newer.current];
+  } else b = [newer ? await blobOf(git, newer) : await empty()];
+  const patch = (await git.raw(["diff", "--no-ext-diff", "--no-textconv", "--no-color", a, ...b])).stdout.toString();
+  const start = patch.search(/^@@ /m);
+  return { patch: start < 0 ? "" : patch.slice(start), binary: /^Binary files .* differ$/m.test(patch.slice(0, start < 0 ? undefined : start)) };
+}

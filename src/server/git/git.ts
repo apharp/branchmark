@@ -14,6 +14,9 @@ const SAFE_CONFIG =
 
 export interface RunOptions { input?: Uint8Array | string; env?: Record<string, string>; okCodes?: number[] }
 
+/** A tracked file. Mode 160000 is a nested repository, not a file. */
+export interface GitFile { path: string; mode: string; blob: string }
+
 export class Git {
   readonly root: string;
   constructor(root: string) { this.root = root; }
@@ -23,9 +26,11 @@ export class Git {
     const inherited = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("GIT_")));
     const child = spawn("git", [
       `--attr-source=${EMPTY_TREE}`,
+      "--literal-pathspecs", // note names may contain * or [
       "-c", `safe.directory=${this.root}`,
       "-c", `core.hooksPath=${devNull}`,
       "-c", "core.fsmonitor=false",
+      "-c", "core.autocrlf=false",
       "-c", "core.fsync=objects,reference", // loose objects are not flushed by default
       "-c", "gc.auto=0",
       "-c", "maintenance.auto=false",
@@ -89,6 +94,32 @@ export class Git {
   async blobAt(commit: string, path: string): Promise<string | null> {
     const { code, stdout } = await this.raw(["rev-parse", "--verify", "--quiet", `${commit}:${path}`], { okCodes: [0, 1] });
     return code === 0 ? stdout.toString().trim() : null;
+  }
+
+  /** Tracked files at a path, below it, or everywhere. */
+  async files(commit: string, path?: string): Promise<GitFile[]> {
+    const { stdout } = await this.raw(["ls-tree", "-r", "-z", "--full-tree", commit, ...(path === undefined ? [] : ["--", path])]);
+    return stdout.toString().split("\0").filter(Boolean).map((line) => {
+      const tab = line.indexOf("\t");
+      const [mode, , blob] = line.slice(0, tab).split(" ") as [string, string, string];
+      return { path: line.slice(tab + 1), mode, blob };
+    });
+  }
+
+  /** Reads many blobs with one process per batch. */
+  async *blobs(ids: string[]): AsyncGenerator<Buffer> {
+    for (let i = 0; i < ids.length; i += 200) {
+      const batch = ids.slice(i, i + 200);
+      const { stdout } = await this.raw(["cat-file", "--batch"], { input: batch.join("\n") + "\n" });
+      let at = 0;
+      for (const id of batch) {
+        const end = stdout.indexOf(10, at);
+        const [found, type, size] = stdout.subarray(at, end).toString().split(" ");
+        if (found !== id || type !== "blob") throw new Error("git cat-file returned an unexpected object");
+        yield stdout.subarray(end + 1, end + 1 + Number(size));
+        at = end + 2 + Number(size);
+      }
+    }
   }
 
   async isAncestor(commit: string, of: string) {

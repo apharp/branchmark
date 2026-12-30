@@ -9,6 +9,9 @@ import { Vault } from "./vault.ts";
 /** Who is asking: a signed-in user, or an API token's grant. Pass a grant whole, so its own limits apply. */
 export type Caller = { userId: string } | Grant;
 
+/** What a vault opened for reading offers. */
+export type ReadableVault = Pick<Vault, "read" | "list" | "inspect" | "history" | "version" | "compare" | "listTrash">;
+
 /** Creates and opens vaults. The only way for a request to reach a Vault, so access is always checked. */
 export class Vaults {
   #accounts: Accounts;
@@ -48,6 +51,8 @@ export class Vaults {
     return { id, name: clean, folder, ownerId, access: "edit" };
   }
 
+  open(caller: Caller, vaultId: string, need: "edit"): Promise<Vault>;
+  open(caller: Caller, vaultId: string, need: Access): Promise<ReadableVault>;
   async open(caller: Caller, vaultId: string, need: Access): Promise<Vault> {
     const info = this.#accounts.vaultFor(caller.userId, vaultId);
     if (need === "edit" && info.access !== "edit")

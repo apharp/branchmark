@@ -22,6 +22,17 @@ Interface mock-up: https://claude.ai/artifact/NgLF3NMiLR2pnqGkdcLp1E
 | 12 | Vaults are private by default: each has one owner, and a user can own several. Shared vaults come later, by giving a vault more members. Replaces the single-vault assumption in v0.3. | Andy's choice, December 30, 2026. There will be one user at first, who may want frontier and local models to reach different sets of documents. |
 | 13 | Version 1 includes the groundwork for 12: a vault membership list with read or edit access, permanent user and vault IDs, a vault named and access checked on every request, API tokens tied to one user and one vault, and separate note and state folders per vault. The web app can switch between a user's vaults. Access applies to whole vaults, not folders. *Proposed; Andy asked for a recommendation.* | Hard to add later. A vault shares one Git history, so hiding one folder is not reliable. |
 
+## How moving, trash and history work
+
+- A move, trash or restore is one rename on disk and at most one commit. The journal records it first, so an interrupted one is finished or undone at the next start.
+- Items Git does not track move, or go to the trash, without a commit. Creating a folder makes no commit either.
+- Moving or trashing a folder needs the revision from `inspect()`, which covers every file inside. If anything changed since the preview, nothing happens.
+- Trash lists live in `/state/trash`, with copies of files Git does not hold. Tracked files come back from Git. Restoring never replaces anything, and checks the rebuilt item before showing it.
+- Names that differ only by capitals or accents count as the same name, because Macs and Linux disagree about them.
+- History follows moves that Branchmark recorded. For moves made elsewhere, Git guesses, and the entry is marked `guessed`.
+- Folders that contain another Git repository cannot be moved or trashed.
+- Not built yet: reviewing and checkpointing changes made outside Branchmark (rest of package 1.7), emptying the trash, and link warnings when moving.
+
 ## Results from the first milestone
 
 | Question | Result |
@@ -35,8 +46,8 @@ Interface mock-up: https://claude.ai/artifact/NgLF3NMiLR2pnqGkdcLp1E
 
 ## Rules for contributors
 
-- Requests reach a vault only through `Vaults.open()`, which checks access every time.
-- Only `Vault.save()` writes notes. Never call `git add` or `git commit` on a vault.
+- Requests reach a vault only through `Vaults.open()`, which checks access every time. For an API token, pass its whole grant, never just its user ID.
+- Only `Vault` changes files in a vault, through its journal. Never call `git add` or `git commit` on a vault.
 - Git 2.41 or newer is required, for `--attr-source`.
 - Error messages must not contain absolute paths or note content.
 - Never commit a real vault to this repository.

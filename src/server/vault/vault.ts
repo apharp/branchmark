@@ -1,9 +1,12 @@
 import { createHash, randomUUID } from "node:crypto";
-import { link, mkdir, open, readFile, readdir, rename, rm, stat } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { link, lstat, mkdir, open, readFile, readdir, rename, rm, stat } from "node:fs/promises";
+import { basename, dirname, join } from "node:path";
 import { VaultError } from "../errors.ts";
-import { Git, blobId } from "../git/git.ts";
-import { resolveNotePath } from "./paths.ts";
+import { Git, blobId, type GitFile } from "../git/git.ts";
+import { compare, history, readVersion, type Version } from "./history.ts";
+import { isHidden, isNote, locate, type Kind } from "./paths.ts";
+import { Trash, type TrashItem } from "./trash.ts";
+import { flush, sameTree, snapshot, treeRevision, type Snapshot } from "./tree.ts";
 
 export interface Actor {
   kind: "web" | "mcp" | "system";
@@ -21,24 +24,46 @@ export interface SaveRequest {
 }
 export interface SaveResult { changed: boolean; revision: string; commit: string }
 
+interface Request { actor: Actor; requestId?: string }
+/** For a note, `expected` is its revision. For a folder, it is the revision from inspect(). */
+interface ItemRequest extends Request { path: string; kind: Kind; expected: string }
+/** The commit is null when Git tracks nothing in the item. */
+export interface ItemResult { path: string; commit: string | null }
+
 /** Named points where a crash is simulated in tests. */
 export const STEPS = ["objects", "journal", "temp", "swap", "ref", "index"] as const;
-export type Step = (typeof STEPS)[number];
+/** The same for moves, trash and restore. Only notes pass "link", and only restore passes "temp". */
+export const ITEM_STEPS = ["objects", "journal", "temp", "link", "swap", "ref", "index", "kept"] as const;
+export type Step = (typeof STEPS)[number] | (typeof ITEM_STEPS)[number];
 
-interface JournalEntry {
+interface SaveEntry {
   id: string; path: string; branch: string; parent: string; commit: string; blob: string;
   oldRevision: string | null; newRevision: string; temp: string;
 }
+/** A move, trash or restore: one rename on disk plus at most one commit. */
+interface ItemEntry {
+  id: string; action: "move" | "trash" | "restore"; kind: Kind; branch: string; parent: string; commit: string | null;
+  /** Vault paths. Trash moves the item to a hidden name first, and restore builds it at one. */
+  from: string; to: string;
+  /** Identifies the item after its rename. Null for restore, which has not built it yet. */
+  inode: string | null;
+  /** The trash item being filled or emptied. */
+  trash: string | null;
+  /** Tracked paths whose Git index lines change. */
+  paths: string[];
+}
+type JournalEntry = SaveEntry | ItemEntry;
+type Change = { path: string; mode: string; blob: string } | { path: string; blob: null };
+interface Description { operation: string; summary: string; trailers?: Record<string, string> }
 
 export const revisionOf = (bytes: Uint8Array) => `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
 
 const readOrNull = (file: string) =>
   readFile(file).catch((e: NodeJS.ErrnoException) => { if (e.code === "ENOENT") return null; throw e; });
 
-async function flushDir(dir: string) {
-  const handle = await open(dir, "r");
-  try { await handle.sync(); } finally { await handle.close(); }
-}
+const parentOf = (path: string) => (path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "");
+const sibling = (path: string, name: string) => (parentOf(path) ? `${parentOf(path)}/${name}` : name);
+const alreadyThere = () => new VaultError("ALREADY_EXISTS", "Something with that name already exists there.");
 
 async function writeDurably(file: string, data: Uint8Array | string, mode = 0o644) {
   const handle = await open(file, "wx", mode);
@@ -49,12 +74,13 @@ async function writeDurably(file: string, data: Uint8Array | string, mode = 0o64
   } finally { await handle.close(); }
 }
 
-/** One instance per vault. Every change goes through save(), one at a time. */
+/** One instance per vault. Changes run one at a time, and each makes at most one commit. */
 export class Vault {
   readonly root: string;
   readonly git: Git;
   #pending: string;
   #work: string;
+  #trash: Trash;
   #tail: Promise<unknown> = Promise.resolve();
   #onStep: (step: Step) => void | Promise<void>;
 
@@ -63,6 +89,7 @@ export class Vault {
     this.git = new Git(root);
     this.#pending = join(state, "pending");
     this.#work = join(state, "work");
+    this.#trash = new Trash(state);
     this.#onStep = onStep;
   }
 
@@ -72,43 +99,277 @@ export class Vault {
     await rm(vault.#work, { recursive: true, force: true }); // private Git indexes only
     await mkdir(vault.#pending, { recursive: true });
     await mkdir(vault.#work, { recursive: true });
+    await mkdir(join(state, "trash"), { recursive: true, mode: 0o700 });
     await vault.#recover();
+    await vault.#trash.prepare();
     return vault;
   }
 
   async read(path: string) {
-    const bytes = await readOrNull(await resolveNotePath(this.root, path));
+    const { file, exists } = await locate(this.root, path, "note");
+    const bytes = exists ? await readOrNull(file) : null;
     if (!bytes) throw new VaultError("NOT_FOUND", "There is no note at that path.");
     return { bytes, revision: revisionOf(bytes) };
   }
 
+  /** The folders and notes directly inside a folder. An empty path means the whole vault. */
+  async list(path: string): Promise<{ folders: string[]; notes: string[] }> {
+    const at = path === "" ? { file: this.root, exists: true } : await locate(this.root, path, "folder");
+    if (!at.exists) throw new VaultError("NOT_FOUND", "There is no folder at that path.");
+    const items = (await readdir(at.file, { withFileTypes: true })).filter((e) => !isHidden(e.name));
+    const { compare: order } = new Intl.Collator("en", { numeric: true });
+    const names = (keep: typeof items) => keep.map((e) => e.name).sort((a, b) => order(a, b) || (a < b ? -1 : 1));
+    return { folders: names(items.filter((e) => e.isDirectory())), notes: names(items.filter((e) => e.isFile() && isNote(e.name))) };
+  }
+
+  /** What moving or trashing a folder would affect. Its revision must be sent back with the request. */
+  async inspect(path: string) {
+    const { tree, tracked, revision } = await this.#examine(path, "folder", null);
+    const files = tree.files.map((f) => f.path);
+    return { revision, folders: tree.folders.length - 1, notes: files.filter(isNote).length, others: files.filter((f) => !isNote(f)),
+      /** Files with no history. The trash keeps its own copy of these. */
+      untracked: files.filter((f) => !Object.hasOwn(tracked, f)) };
+  }
+
+  history(path: string, limit = 100) { return history(this.git, path, limit); }
+  version(version: Version) { return readVersion(this.git, version); }
+  compare(older: Version | null, newer: Version | { current: string } | null) { return compare(this.git, older, newer); }
+
+  async listTrash() {
+    return (await this.#trash.list()).map(({ tree, tracked, ...item }) => ({ ...item, files: tree.files.length }));
+  }
+
   save(request: SaveRequest): Promise<SaveResult> {
-    const run = this.#tail.then(() => this.#save(request));
+    return this.#exclusive(() => this.#save(request, request.expected === null ? "create" : "edit"));
+  }
+
+  /** Saves an old version as a new commit. For a note that is gone, `expected` is null. */
+  restoreVersion({ version, ...request }: Omit<SaveRequest, "bytes"> & { version: Version }): Promise<SaveResult> {
+    return this.#exclusive(async () => {
+      const bytes = await this.version(version);
+      return this.#save({ ...request, bytes }, "restore", ` from ${version.commit.slice(0, 7)}`);
+    });
+  }
+
+  /** Makes a folder and any missing parents. Git does not track folders, so there is no commit. */
+  createFolder(path: string): Promise<void> {
+    return this.#exclusive(async () => {
+      await mkdir(await this.#free(path, "folder"), { recursive: true });
+      for (let dir = parentOf(path); ; dir = parentOf(dir)) {
+        await flush(join(this.root, dir));
+        if (!dir) break;
+      }
+    });
+  }
+
+  /** Moves or renames a note or a folder with everything in it. Never replaces anything. */
+  move({ path, kind, expected, to, actor, requestId = randomUUID() }: ItemRequest & { to: string }): Promise<ItemResult> {
+    return this.#exclusive(async () => {
+      const { inode, files, tracked, ...head } = await this.#examine(path, kind, expected);
+      if (to.startsWith(`${path}/`)) throw new VaultError("PATH_INVALID", "A folder cannot be moved into itself.");
+      await this.#free(to, kind, path);
+      const moved = files.map((f) => ({ ...f, path: to + f.path.slice(path.length) }));
+      const commit = files.length ? await this.#buildCommit(head.parent, [...files.map((f) => ({ path: f.path, blob: null })), ...moved], actor, requestId,
+        { operation: "move", summary: `${path} to ${to}`, trailers: { From: path, To: to } }) : null;
+      await this.#onStep("objects");
+      await this.#run({ id: randomUUID(), action: "move", kind, branch: head.branch, parent: head.parent, commit, from: path, to, inode, trash: null,
+        paths: [...files, ...moved].map((f) => f.path) });
+      return { path: to, commit };
+    });
+  }
+
+  /** Deletes a note or folder, keeping all that is needed to restore it. */
+  trash({ path, kind, expected, actor, requestId = randomUUID() }: ItemRequest): Promise<ItemResult & { id: string }> {
+    return this.#exclusive(async () => {
+      const { file, inode, files, tracked, tree, branch, parent } = await this.#examine(path, kind, expected);
+      const id = randomUUID();
+      const commit = files.length ? await this.#buildCommit(parent, files.map((f) => ({ path: f.path, blob: null })), actor, requestId,
+        { operation: "trash", summary: path, trailers: { From: path } }) : null;
+      try {
+        await this.#trash.stage({ id, path, kind, deletedAt: new Date().toISOString(), deletedBy: actor.name, userId: actor.userId ?? null, commit, tree, tracked }, file);
+      } catch (error) {
+        await this.#trash.unstage(id);
+        throw error;
+      }
+      await this.#onStep("objects");
+      await this.#run({ id, action: "trash", kind, branch, parent, commit, from: path, to: sibling(path, `.branchmark-${id}.tmp`), inode, trash: id,
+        paths: files.map((f) => f.path) });
+      return { path, commit, id };
+    });
+  }
+
+  /** Puts a deleted note or folder back where it was, if nothing is there now. */
+  restoreTrash({ id: trash, actor, requestId = randomUUID() }: Request & { id: string }): Promise<ItemResult> {
+    return this.#exclusive(async () => {
+      const item = await this.#trash.read(trash);
+      const { path, kind, tree, tracked } = item;
+      await this.#free(path, kind);
+      const { branch, parent } = await this.#head();
+      const files = tree.files.filter((f) => Object.hasOwn(tracked, f.path))
+        .map((f) => ({ path: f.path ? `${path}/${f.path}` : path, mode: tracked[f.path]!, blob: f.blob }));
+      const commit = files.length ? await this.#buildCommit(parent, files, actor, requestId, { operation: "restore", summary: path, trailers: { To: path } }) : null;
+      await this.#onStep("objects");
+      const id = randomUUID();
+      await this.#run({ id, action: "restore", kind, branch, parent, commit, from: sibling(path, `.branchmark-${id}.tmp`), to: path, inode: null, trash,
+        paths: files.map((f) => f.path) }, item);
+      return { path, commit };
+    });
+  }
+
+  #exclusive<T>(work: () => Promise<T>): Promise<T> {
+    const run = this.#tail.then(async () => { await this.#recover(); return work(); });
     this.#tail = run.catch(() => {});
     return run;
   }
 
-  async #save({ path, expected, bytes, actor, requestId = randomUUID() }: SaveRequest): Promise<SaveResult> {
-    await this.#recover();
-    const file = await resolveNotePath(this.root, path);
-    const before = await readOrNull(file);
+  async #head() {
+    return { branch: await this.git.text(["symbolic-ref", "HEAD"]), parent: await this.git.text(["rev-parse", "--verify", "HEAD^{commit}"]) };
+  }
+
+  /** Reads an item in full, and checks it against the caller's revision and the last commit. */
+  async #examine(path: string, kind: Kind, expected: string | null) {
+    const { file, exists } = await locate(this.root, path, kind);
+    if (!exists) throw new VaultError("NOT_FOUND", `There is no ${kind} at that path.`);
+    const inode = String((await lstat(file, { bigint: true })).ino);
+    const tree = await snapshot(file);
+    let revision = treeRevision(tree);
+    if (kind === "note") {
+      const bytes = await readFile(file);
+      if (blobId(bytes) !== tree.files[0]?.blob) throw new VaultError("REVISION_CONFLICT", "The note is changing. Try again.");
+      revision = revisionOf(bytes);
+    }
+    if (expected !== null && expected !== revision)
+      throw new VaultError("REVISION_CONFLICT", `The ${kind} changed since you looked at it. Check it again first.`, { revision });
+    const head = await this.#head();
+    const files = await this.git.files(head.parent, path);
+    const onDisk = new Map(tree.files.map((f) => [f.path ? `${path}/${f.path}` : path, f]));
+    const changed = files.filter((f) => onDisk.get(f.path)?.blob !== f.blob || (onDisk.get(f.path)?.type === "link") !== (f.mode === "120000"));
+    if (changed.length)
+      throw new VaultError("REPO_DIRTY", "Something here was changed outside Branchmark. Review and checkpoint it first.", { paths: changed.map((f) => f.path) });
+    const tracked: Record<string, string> = Object.fromEntries(files.map((f) => [f.path.slice(path.length + 1), f.mode]));
+    return { file, inode, tree, revision, files, tracked, ...head };
+  }
+
+  /** Checks that nothing uses a path yet. `self` may differ from it only by capitals or accents. */
+  async #free(path: string, kind: Kind, self?: string) {
+    if (kind === "folder" && isNote(path)) throw new VaultError("PATH_INVALID", "A folder name cannot end in .md.");
+    const { file, exists, clash } = await locate(this.root, path, kind);
+    if (exists) throw alreadyThere();
+    if (clash !== null && clash !== self)
+      throw new VaultError("ALREADY_EXISTS", "A name there differs only by capitals or accents.", { path: clash });
+    if ((await this.git.files("HEAD", path)).length)
+      throw new VaultError("REPO_DIRTY", "Something at that path was removed outside Branchmark. Review and checkpoint it first.");
+    return file;
+  }
+
+  /** Records, performs and commits a move, trash or restore. */
+  async #run(entry: ItemEntry, item?: TrashItem) {
+    const [from, to] = [join(this.root, entry.from), join(this.root, entry.to)];
+    let moved = false;
+    try {
+      await mkdir(dirname(to), { recursive: true });
+      await this.#writeJournal(entry);
+      await this.#onStep("journal");
+      if (item) {
+        await this.#trash.rebuild(item, this.git, from);
+        await this.#onStep("temp");
+      }
+      // On some disks the new name already "exists" when only its capitals change.
+      const renamed = entry.action === "move" && (await locate(this.root, entry.to, entry.kind)).clash === entry.from;
+      if (entry.kind === "note" && entry.action !== "trash" && !renamed) {
+        // A link never replaces a file, unlike a rename.
+        await link(from, to).catch((e: NodeJS.ErrnoException) => { throw e.code === "EEXIST" ? alreadyThere() : e; });
+        moved = true;
+        await this.#onStep("link");
+        await rm(from);
+      } else {
+        if (!renamed && await lstat(to).catch(() => null)) throw alreadyThere();
+        await rename(from, to);
+        moved = true;
+      }
+    } catch (error) {
+      if (moved) throw new VaultError("COMMIT_PENDING", "The change is only partly made. It will be finished first next time.", { cause: String(error) });
+      await this.#cancel(entry);
+      throw error;
+    }
+    if (entry.action === "trash" && !(await this.#trashMatches(entry))) {
+      await this.#putBack(entry);
+      throw new VaultError("REVISION_CONFLICT", "Something changed while it was being deleted, so it was put back. Check it again first.");
+    }
+    await flush(dirname(to));
+    await flush(dirname(from));
+    await this.#onStep("swap");
+    try {
+      await this.#finish(entry);
+    } catch (cause) {
+      throw new VaultError("COMMIT_PENDING", "The change is made, but its commit is still pending.", { cause: String(cause) });
+    }
+  }
+
+  async #trashMatches(entry: ItemEntry) {
+    return sameTree(await snapshot(join(this.root, entry.to)), (await this.#trash.read(entry.id, true)).tree);
+  }
+
+  async #putBack(entry: ItemEntry) {
+    if (await this.#find(entry.from))
+      throw new VaultError("COMMIT_PENDING", "An interrupted deletion needs your review before anything else can change.", { path: entry.from });
+    await rename(join(this.root, entry.to), join(this.root, entry.from));
+    await flush(dirname(join(this.root, entry.from)));
+    await this.#cancel(entry);
+  }
+
+  /** The item with exactly this name, if any. */
+  async #find(path: string) {
+    const folder = parentOf(path);
+    if (folder && !(await locate(this.root, folder, "folder")).exists) return null;
+    const names = await readdir(join(this.root, folder));
+    return names.includes(basename(path)) ? lstat(join(this.root, path), { bigint: true }) : null;
+  }
+
+  /** Drops an operation that changed nothing. */
+  async #cancel(entry: ItemEntry) {
+    if (entry.action === "restore") await rm(join(this.root, entry.from), { recursive: true, force: true }); // only rebuilt copies
+    if (entry.action === "trash") await this.#trash.unstage(entry.id);
+    await this.#dropJournal(entry);
+  }
+
+  async #recoverItem(entry: ItemEntry) {
+    const head = await this.git.text(["rev-parse", "--verify", `${entry.branch}^{commit}`]);
+    if (entry.commit ? await this.git.isAncestor(entry.commit, head) : entry.action === "trash" && await this.#trash.has(entry.id))
+      return this.#close(entry);
+    const [from, to] = [await this.#find(entry.from), await this.#find(entry.to)];
+    const linked = from !== null && to !== null && from.ino === to.ino;
+    // With both gone, the staged copies are the last ones, so finish the deletion instead of dropping them.
+    const gone = entry.action === "trash" && !from && !to;
+    if (!gone && (!to || (from && !linked && String(to.ino) !== entry.inode))) return this.#cancel(entry);
+    if (entry.commit && head !== entry.parent)
+      throw new VaultError("COMMIT_PENDING", "An interrupted change needs your review before anything else can change.", { path: entry.to });
+    if (linked) await rm(join(this.root, entry.from));
+    if (entry.action === "trash" && !gone && !(await this.#trashMatches(entry))) return this.#putBack(entry);
+    await this.#finish(entry);
+  }
+
+  async #save({ path, expected, bytes, actor, requestId = randomUUID() }: SaveRequest, operation: string, note = ""): Promise<SaveResult> {
+    const { file, exists, clash } = await locate(this.root, path, "note");
+    if (clash !== null) throw new VaultError("ALREADY_EXISTS", "A name there differs only by capitals or accents.", { path: clash });
+    const before = exists ? await readOrNull(file) : null;
     const oldRevision = before && revisionOf(before);
     this.#assertExpected(expected, oldRevision);
 
-    const branch = await this.git.text(["symbolic-ref", "HEAD"]);
-    const parent = await this.git.text(["rev-parse", "--verify", "HEAD^{commit}"]);
+    const { branch, parent } = await this.#head();
     const newRevision = revisionOf(bytes);
     if (oldRevision === newRevision) return { changed: false, revision: newRevision, commit: parent };
-    if ((await this.git.blobAt(parent, path)) !== (before && blobId(before)))
+    const tracked = (await this.git.files(parent, path)).find((f) => f.path === path);
+    if ((tracked?.blob ?? null) !== (before && blobId(before)))
       throw new VaultError("REPO_DIRTY", "This note was changed outside Branchmark. Review and checkpoint it first.");
 
     // Everything Git needs is stored before the note is touched.
-    const verb = expected === null ? "create" : "edit";
-    const { blob, commit } = await this.#buildCommit(parent, path, bytes, actor, verb, requestId);
+    const blob = await this.git.text(["hash-object", "-w", "--no-filters", "--stdin"], { input: bytes });
+    const commit = await this.#buildCommit(parent, [{ path, mode: tracked?.mode ?? "100644", blob }], actor, requestId, { operation, summary: path + note });
     await this.#onStep("objects");
 
     const id = randomUUID();
-    const entry: JournalEntry = {
+    const entry: SaveEntry = {
       id, path, branch, parent, commit, blob, oldRevision, newRevision, temp: `.branchmark-${id}.tmp`,
     };
     await mkdir(dirname(file), { recursive: true });
@@ -138,7 +399,7 @@ export class Vault {
       if (!swapped) await this.#close(entry); // the note was never touched, so cancel
       throw error;
     }
-    await flushDir(dirname(file));
+    await flush(dirname(file));
     await this.#onStep("swap");
 
     try {
@@ -156,23 +417,26 @@ export class Vault {
     throw new VaultError("REVISION_CONFLICT", "The note changed since you read it. Read it again and reapply your edit.", { revision: actual });
   }
 
-  async #buildCommit(parent: string, path: string, bytes: Uint8Array, actor: Actor, verb: string, requestId: string) {
+  /** Builds a commit that changes exactly these paths. Nothing points to it yet. */
+  async #buildCommit(parent: string, changes: Change[], actor: Actor, requestId: string, { operation, summary, trailers = {} }: Description) {
     const index = join(this.#work, randomUUID());
     const env = { GIT_INDEX_FILE: index };
     try {
-      const blob = await this.git.text(["hash-object", "-w", "--no-filters", "--stdin"], { input: bytes });
       await this.git.raw(["read-tree", parent], { env });
-      await this.git.raw(["update-index", "-z", "--index-info"], { env, input: `100644 ${blob}\t${path}\0` });
+      await this.git.raw(["update-index", "-z", "--index-info"], { env, input: indexLines(changes) });
       const tree = await this.git.text(["write-tree"], { env });
-      const changed = (await this.git.raw(["diff-tree", "-r", "-z", "--name-only", "--no-renames", parent, tree])).stdout.toString();
-      if (changed !== `${path}\0`) throw new VaultError("IO_ERROR", "The commit would include unrelated changes.");
+      const changed = (await this.git.raw(["diff-tree", "-r", "-z", "--name-only", "--no-renames", parent, tree])).stdout.toString().split("\0").filter(Boolean);
+      const wanted = new Set(changes.map((c) => c.path));
+      if (changed.length !== wanted.size || !changed.every((path) => wanted.has(path)))
+        throw new VaultError("IO_ERROR", "The commit would include unrelated changes.");
       const clean = (s: string) => s.replace(/[\p{Cc}\p{Zl}\p{Zp}]/gu, " ");
       const source = actor.kind === "mcp" ? `mcp (${clean(actor.name)})` : actor.kind;
-      const message = `${source}: ${verb} ${clean(path)}\n\nBranchmark-Actor: ${clean(actor.kind)}/${clean(actor.name)}\n${actor.userId ? `Branchmark-User: ${clean(actor.userId)}\n` : ""}Branchmark-Request: ${clean(requestId)}\n`;
+      const lines = [`Actor: ${clean(actor.kind)}/${clean(actor.name)}`, ...(actor.userId ? [`User: ${clean(actor.userId)}`] : []),
+        `Request: ${clean(requestId)}`, `Operation: ${operation}`, ...Object.entries(trailers).map(([k, v]) => `${k}: ${JSON.stringify(v)}`)];
+      const message = `${source}: ${operation} ${clean(summary)}\n\n${lines.map((l) => `Branchmark-${l}\n`).join("")}`;
       const who = { GIT_AUTHOR_NAME: clean(actor.name).replace(/[<>]/g, "") || "Branchmark", GIT_AUTHOR_EMAIL: `${actor.kind}@branchmark.invalid`,
         GIT_COMMITTER_NAME: "Branchmark", GIT_COMMITTER_EMAIL: "app@branchmark.invalid" };
-      const commit = await this.git.text(["commit-tree", tree, "-p", parent], { env: who, input: message });
-      return { blob, commit };
+      return await this.git.text(["commit-tree", tree, "-p", parent], { env: who, input: message });
     } finally {
       await rm(index, { force: true });
     }
@@ -180,37 +444,52 @@ export class Vault {
 
   /** Moves the branch to the prepared commit, then tidies up. Safe to repeat. */
   async #finish(entry: JournalEntry) {
-    await this.git.raw(["update-ref", "-m", "branchmark", entry.branch, entry.commit, entry.parent]);
+    if (entry.commit) await this.git.raw(["update-ref", "-m", "branchmark", entry.branch, entry.commit, entry.parent]);
     await this.#onStep("ref");
     await this.#close(entry);
   }
 
   async #close(entry: JournalEntry) {
-    // The normal index only matters to other Git tools, so match HEAD for this path.
-    const blob = await this.git.blobAt(entry.branch, entry.path);
-    const line = blob ? `100644 ${blob}\t${entry.path}\0` : `0 ${"0".repeat(40)}\t${entry.path}\0`;
-    await this.git.raw(["update-index", "-z", "--index-info"], { input: line }).catch(() => {});
+    // The normal index only matters to other Git tools, so match HEAD for these paths.
+    const paths = "action" in entry ? entry.paths : [entry.path];
+    if (paths.length) {
+      const files = new Map<string, GitFile>((await this.git.files(entry.branch, paths.length === 1 ? paths[0] : undefined)).map((f) => [f.path, f]));
+      await this.git.raw(["update-index", "-z", "--index-info"], { input: indexLines(paths.map((path) => files.get(path) ?? { path, blob: null })) }).catch(() => {});
+    }
     await this.#onStep("index");
-    await rm(join(dirname(join(this.root, entry.path)), entry.temp), { force: true });
+    if (!("action" in entry)) await rm(join(dirname(join(this.root, entry.path)), entry.temp), { force: true });
+    else if (entry.action === "trash") {
+      await this.#trash.keep(entry.id); // before the last copy in the vault goes
+      await this.#onStep("kept");
+      await rm(join(this.root, entry.to), { recursive: true, force: true });
+    } else if (entry.trash) {
+      await this.#trash.discard(entry.trash);
+      await this.#onStep("kept");
+    }
+    await this.#dropJournal(entry);
+  }
+
+  async #dropJournal(entry: JournalEntry) {
     await rm(join(this.#pending, `${entry.id}.json`), { force: true });
-    await flushDir(this.#pending);
+    await flush(this.#pending);
   }
 
   async #writeJournal(entry: JournalEntry) {
     const draft = join(this.#work, `${entry.id}.json`);
     await writeDurably(draft, JSON.stringify(entry), 0o600);
     await rename(draft, join(this.#pending, `${entry.id}.json`));
-    await flushDir(this.#pending);
+    await flush(this.#pending);
   }
 
-  /** Completes or cancels interrupted saves by comparing the note and the branch with the journal. */
+  /** Completes or cancels interrupted changes by comparing the disk and the branch with the journal. */
   async #recover() {
     for (const name of await readdir(this.#pending)) {
       if (!name.endsWith(".json")) continue;
       const entry: JournalEntry = JSON.parse(await readFile(join(this.#pending, name), "utf8"));
+      if ("action" in entry) { await this.#recoverItem(entry); continue; }
       const head = await this.git.text(["rev-parse", "--verify", `${entry.branch}^{commit}`]);
       if (await this.git.isAncestor(entry.commit, head)) { await this.#close(entry); continue; }
-      const now = await readOrNull(await resolveNotePath(this.root, entry.path));
+      const now = await readOrNull((await locate(this.root, entry.path, "note")).file);
       const revision = now && revisionOf(now);
       if (head === entry.parent && revision === entry.newRevision) await this.#finish(entry);
       else if (head === entry.parent && revision === entry.oldRevision) await this.#close(entry);
@@ -218,3 +497,7 @@ export class Vault {
     }
   }
 }
+
+/** Input for update-index. Removals come first, so a file can take a removed folder's name. */
+const indexLines = (changes: Change[]) => [...changes].sort((a, b) => Number(a.blob !== null) - Number(b.blob !== null))
+  .map((c) => (c.blob === null ? `0 ${"0".repeat(40)}\t${c.path}\0` : `${c.mode} ${c.blob}\t${c.path}\0`)).join("");
