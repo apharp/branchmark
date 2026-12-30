@@ -1,0 +1,37 @@
+# Decisions
+
+`architecture-v0.3.md` is the baseline. Where this file differs, this file wins.
+Master plan: https://claude.ai/artifact/1DRdDbMZ1EkfrguWidmdAf
+Interface mock-up: https://claude.ai/artifact/NgLF3NMiLR2pnqGkdcLp1E
+
+## Changes to v0.3
+
+| # | Decision | Why |
+| --- | --- | --- |
+| 1 | The browser sends CodeMirror change sets. The server applies them to the original bytes. | CodeMirror turns every line ending into LF, so saving its whole buffer rewrites untouched lines. |
+| 2 | Build the commit, record it in the journal, swap the file, then advance the branch. | Most Git failures happen before the note changes, and recovery cannot create a second commit. |
+| 3 | Every Git command ignores attributes, hooks and outside configuration. Repositories with unknown settings are refused. | Low-level Git commands can still run content filters. |
+| 4 | Trashing a folder moves files Git does not track to `/state/trash`. | Git cannot restore them. |
+| 5 | `replace_section` refuses to drop child sections unless `include_subsections` is true. | One careless edit could erase them. |
+| 6 | Autosave waits 3 seconds, still one commit per save. History groups saves by session. *Proposed; Andy has not confirmed the interval.* | 800 ms makes history hard to read. |
+| 7 | MCP uses SDK v2 with per-request, stateless serving. | The 2026-07-28 specification retired the `initialize` handshake. The same endpoint still serves older clients. |
+| 8 | Version 1's MCP server accepts app-issued API tokens only and has five tools: list, search, read, create, edit. Pocket ID is for web login. | Andy's choice, December 30, 2026. Hosted AI apps can come later through a bridge. |
+| 9 | Development happens in a local Git repository. GitHub is optional later. | Andy's choice, December 30, 2026. |
+
+## Results from the first milestone
+
+| Question | Result |
+| --- | --- |
+| Do untouched bytes survive an edit? | Yes. 5,000 random edits matched CodeMirror, including mixed line endings and emoji. |
+| Does a save survive being killed? | Yes, at six points for both new and existing notes. Each restart left the old or the new note whole, with one commit at most. |
+| Can a hostile repository run code? | Not in our tests of hooks, a content filter and a filesystem monitor. |
+| Do MCP clients connect with a token? | Yes: Claude Code 2.1.358, the current SDK client and a 2025-era SDK client. Gemini CLI is untested. |
+| Is Mermaid safe to embed? | Version 12.4.1 with strict security, HTML labels off and DOMPurify: no script ran and nothing was fetched. Flowchart, sequence and class diagrams render. |
+| Can we use Atomic Editor 0.6.2? | Only in part. Typing and undo were exact, but editing one table cell rewrote the whole table and dropped its column alignment. Do not use its table widget. |
+
+## Rules for contributors
+
+- Only `Vault.save()` writes notes. Never call `git add` or `git commit` on a vault.
+- Git 2.41 or newer is required, for `--attr-source`.
+- Error messages must not contain absolute paths or note content.
+- Never commit a real vault to this repository.

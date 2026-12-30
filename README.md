@@ -1,0 +1,27 @@
+# Branchmark
+
+A self-hosted Markdown workspace. Notes stay ordinary files in ordinary folders, every save is a Git commit, and AI clients can read and edit them through MCP.
+
+**Status:** first milestone. The save engine and a one-tool MCP server work and are tested. There is no app to open yet.
+
+## Develop
+
+You need Node.js 26.15.1 or newer and Git 2.41 or newer.
+
+```bash
+npm ci
+npm run check   # types and all tests
+```
+
+Tests create temporary vaults and never touch your notes.
+
+## Layout
+
+| Path | Purpose |
+| --- | --- |
+| `src/server/vault/` | Saving, crash recovery, path checks |
+| `src/server/git/` | Locked-down Git commands |
+| `src/server/edits/` | Applying browser edits to original bytes |
+| `src/server/mcp/` | MCP server and API tokens |
+| `docs/architecture-v0.3.md` | Original requirements |
+| `docs/decisions.md` | What changed since, and test results |
