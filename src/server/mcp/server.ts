@@ -20,7 +20,7 @@ export function createMcpApp(accounts: Accounts, vaults: Vaults) {
       annotations: { readOnlyHint: true },
     }, async ({ path }) => {
       try {
-        const vault = await vaults.open(grant.userId, grant.vaultId, "read");
+        const vault = await vaults.open(grant, grant.vaultId, "read");
         const note = await vault.read(path);
         return { content: [{ type: "text", text: JSON.stringify({ ok: true, path, revision: note.revision, content: decodeNote(note.bytes).text }) }] };
       } catch (error) {

@@ -63,7 +63,7 @@ describe("users", () => {
     const again = new Accounts(state);
     expect(await again.checkPassword("andy", PASSWORD)).toEqual(user);
     expect(again.findGrant(`Bearer ${token}`)).toEqual({ tokenId: info.id, tokenName: "Ollama", userId: user.id, vaultId: vault.id, access: "read" });
-    await new Vaults(again, root, state).open(user.id, vault.id, "edit");
+    await new Vaults(again, root, state).open({ userId: user.id }, vault.id, "edit");
     again.close();
   });
 });
@@ -81,15 +81,15 @@ describe("vaults", () => {
     expect(readFileSync(join(root, "local-notes", "mine.md"), "utf8")).toBe("keep\n");
     expect(accounts.vaultsFor(userId).map((v) => v.name)).toEqual(["../Frontier", "Local notes"]);
 
-    const vault = await vaults.open(userId, frontier.id, "edit");
-    expect(await vaults.open(userId, frontier.id, "read")).toBe(vault);
+    const vault = await vaults.open({ userId }, frontier.id, "edit");
+    expect(await vaults.open({ userId }, frontier.id, "read")).toBe(vault);
     await vault.save({ path: "a.md", expected: null, bytes: bytes("a\n"), actor: { kind: "web", name: "andy", userId } });
     const git = (folder: string, ...args: string[]) => execFileSync("git", args, { cwd: join(root, folder) }).toString();
     expect(git(frontier.folder, "log", "-1", "--format=%B")).toContain(`Branchmark-User: ${userId}\n`);
     expect(git(frontier.folder, "rev-list", "--count", "HEAD").trim()).toBe("2");
     expect(git(frontier.folder, "status", "--porcelain")).toBe("");
     expect(git(frontier.folder, "fsck", "--strict")).toBe("");
-    await vaults.open(userId, local.id, "read");
+    await vaults.open({ userId }, local.id, "read");
     expect(git(local.folder, "rev-list", "--count", "HEAD").trim()).toBe("1");
     expect(readdirSync(join(state, "vaults")).sort()).toEqual([frontier.id, local.id].sort());
     accounts.close();
@@ -108,7 +108,7 @@ describe("vaults", () => {
     const sam = await accounts.createUser("sam", PASSWORD);
     const { id } = await vaults.create(andy.id, "Private");
     expect(accounts.vaultsFor(sam.id)).toEqual([]);
-    await expect(vaults.open(sam.id, id, "read")).rejects.toEqual(code("NOT_FOUND"));
+    await expect(vaults.open({ userId: sam.id }, id, "read")).rejects.toEqual(code("NOT_FOUND"));
     expect(() => accounts.createToken(sam.id, id, "Sneaky", "read")).toThrow(code("NOT_FOUND"));
 
     share(state, id, sam.id, "edit");
@@ -116,8 +116,8 @@ describe("vaults", () => {
     expect(accounts.findGrant(`Bearer ${token}`)?.access).toBe("edit");
     share(state, id, sam.id, "read");
     expect(accounts.findGrant(`Bearer ${token}`)?.access).toBe("read");
-    await vaults.open(sam.id, id, "read");
-    await expect(vaults.open(sam.id, id, "edit")).rejects.toEqual(code("PERMISSION_DENIED"));
+    await vaults.open({ userId: sam.id }, id, "read");
+    await expect(vaults.open({ userId: sam.id }, id, "edit")).rejects.toEqual(code("PERMISSION_DENIED"));
     expect(() => accounts.createToken(sam.id, id, "Claude", "edit")).toThrow(code("PERMISSION_DENIED"));
 
     const [info] = accounts.tokensFor(sam.id);
@@ -125,7 +125,27 @@ describe("vaults", () => {
     accounts.revokeToken(sam.id, info!.id);
     expect(accounts.findGrant(`Bearer ${token}`)).toBeNull();
     accounts.setDisabled(sam.id, true);
-    await expect(vaults.open(sam.id, id, "read")).rejects.toEqual(code("NOT_FOUND"));
+    await expect(vaults.open({ userId: sam.id }, id, "read")).rejects.toEqual(code("NOT_FOUND"));
+    accounts.close();
+  });
+
+  it("holds a token to its own access and vault, even when its user can edit", async () => {
+    const { accounts, vaults, state } = makeSite();
+    const { id: userId } = await accounts.createUser("andy", PASSWORD);
+    const { id } = await vaults.create(userId, "Mine");
+    const { id: other } = await vaults.create(userId, "Other");
+    const grant = (access: Access) => accounts.findGrant(`Bearer ${accounts.createToken(userId, id, access, access).token}`)!;
+    const [reader, editor] = [grant("read"), grant("edit")];
+    await vaults.open({ userId }, id, "edit");
+    await vaults.open(reader, id, "read");
+    await expect(vaults.open(reader, id, "edit")).rejects.toEqual(code("PERMISSION_DENIED"));
+    await expect(vaults.open({ ...reader, access: "edit" }, id, "edit")).rejects.toEqual(code("PERMISSION_DENIED"));
+    await vaults.open(editor, id, "edit");
+    await expect(vaults.open(editor, other, "read")).rejects.toEqual(code("NOT_FOUND"));
+    share(state, id, userId, "read"); // a grant from before the change must not keep edit access
+    await expect(vaults.open(editor, id, "edit")).rejects.toEqual(code("PERMISSION_DENIED"));
+    accounts.revokeToken(userId, editor.tokenId);
+    await expect(vaults.open(editor, id, "read")).rejects.toEqual(code("NOT_FOUND"));
     accounts.close();
   });
 });

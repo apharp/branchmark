@@ -140,12 +140,18 @@ export class Accounts {
   /** Reads an Authorization header. A token never allows more than its user can do now. */
   findGrant(header: string | undefined): Grant | null {
     const token = header?.match(/^Bearer (bmk_[\w-]{43})$/i)?.[1];
-    if (!token) return null;
+    return token ? this.#grant("hash", digest(token)) : null;
+  }
+
+  /** The same grant as it stands now, or null once the token is revoked or its user loses access. */
+  currentGrant(tokenId: string): Grant | null { return this.#grant("id", tokenId); }
+
+  #grant(column: "hash" | "id", value: string): Grant | null {
     const row = this.#db.prepare(`
       SELECT t.id AS tokenId, t.name AS tokenName, t.user_id AS userId, t.vault_id AS vaultId, t.access, m.access AS userAccess
       FROM tokens t JOIN users u ON u.id = t.user_id
       JOIN members m ON m.vault_id = t.vault_id AND m.user_id = t.user_id
-      WHERE t.hash = ? AND u.disabled = 0`).get(digest(token)) as (Grant & { userAccess: Access }) | undefined;
+      WHERE t.${column} = ? AND u.disabled = 0`).get(value) as (Grant & { userAccess: Access }) | undefined;
     if (!row) return null;
     const { userAccess, ...grant } = row;
     return { ...grant, access: lower(grant.access, userAccess) };

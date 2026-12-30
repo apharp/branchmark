@@ -19,7 +19,7 @@ beforeAll(async () => {
   const actor = { kind: "web", name: "andy", userId } as const;
   const add = async (name: string, path: string, text: string) => {
     const { id } = await vaults.create(userId, name);
-    await (await vaults.open(userId, id, "edit")).save({ path, expected: null, bytes: bytes(text), actor });
+    await (await vaults.open({ userId }, id, "edit")).save({ path, expected: null, bytes: bytes(text), actor });
     return accounts.createToken(userId, id, `${name} model`, "read");
   };
   frontier = await add("Frontier", "Projects/Story Bible.md", "Age: 32\r\n");

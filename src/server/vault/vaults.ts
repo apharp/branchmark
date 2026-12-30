@@ -1,10 +1,13 @@
 import { randomUUID } from "node:crypto";
 import { mkdir, rm } from "node:fs/promises";
 import { join } from "node:path";
-import { cleanName, type Access, type Accounts, type VaultInfo } from "../auth/accounts.ts";
+import { cleanName, type Access, type Accounts, type Grant, type VaultInfo } from "../auth/accounts.ts";
 import { VaultError } from "../errors.ts";
 import { Git } from "../git/git.ts";
 import { Vault } from "./vault.ts";
+
+/** Who is asking: a signed-in user, or an API token's grant. Pass a grant whole, so its own limits apply. */
+export type Caller = { userId: string } | Grant;
 
 /** Creates and opens vaults. The only way for a request to reach a Vault, so access is always checked. */
 export class Vaults {
@@ -45,10 +48,17 @@ export class Vaults {
     return { id, name: clean, folder, ownerId, access: "edit" };
   }
 
-  async open(userId: string, vaultId: string, need: Access): Promise<Vault> {
-    const info = this.#accounts.vaultFor(userId, vaultId);
+  async open(caller: Caller, vaultId: string, need: Access): Promise<Vault> {
+    const info = this.#accounts.vaultFor(caller.userId, vaultId);
     if (need === "edit" && info.access !== "edit")
       throw new VaultError("PERMISSION_DENIED", "You can read this vault but not change it.");
+    if ("tokenId" in caller) {
+      const grant = this.#accounts.currentGrant(caller.tokenId);
+      if (!grant || grant.userId !== caller.userId || grant.vaultId !== vaultId)
+        throw new VaultError("NOT_FOUND", "There is no such vault.");
+      if (need === "edit" && grant.access !== "edit")
+        throw new VaultError("PERMISSION_DENIED", "This API token can read this vault but not change it.");
+    }
     let vault = this.#open.get(info.id);
     if (!vault) {
       vault = Vault.open(join(this.#root, info.folder), join(this.#state, "vaults", info.id));
