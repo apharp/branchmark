@@ -15,8 +15,12 @@ Interface mock-up: https://claude.ai/artifact/NgLF3NMiLR2pnqGkdcLp1E
 | 5 | `replace_section` refuses to drop child sections unless `include_subsections` is true. | One careless edit could erase them. |
 | 6 | Autosave waits 3 seconds, still one commit per save. History groups saves by session. *Proposed; Andy has not confirmed the interval.* | 800 ms makes history hard to read. |
 | 7 | MCP uses SDK v2 with per-request, stateless serving. | The 2026-07-28 specification retired the `initialize` handshake. The same endpoint still serves older clients. |
-| 8 | Version 1's MCP server accepts app-issued API tokens only and has five tools: list, search, read, create, edit. Pocket ID is for web login. | Andy's choice, December 30, 2026. Hosted AI apps can come later through a bridge. |
+| 8 | Version 1's MCP server accepts app-issued API tokens only and has five tools: list, search, read, create, edit. Web login is covered by 10. | Andy's choice, December 30, 2026. Hosted AI apps can come later through a bridge. |
 | 9 | Development happens in a local Git repository. GitHub is optional later. | Andy's choice, December 30, 2026. |
+| 10 | Version 1 supports multiple users, who sign in to the web app with a local username and password. Pocket ID or another OAuth/OIDC provider moves to version 2. Replaces the Pocket ID login and single-owner assumption in v0.3. | Andy's choice, December 30, 2026. |
+| 11 | Passwords are stored only as salted Argon2id hashes in the state folder, never in the vault, Git, the compose file or logs. An administrator sets or resets them with a server command that uses a hidden prompt. Login code stays separate from the rest of the app, so version 2 can add a provider. *Proposed; Andy has not confirmed the details.* | Keeps credentials away from notes, history, search and MCP. |
+| 12 | Vaults are private by default: each has one owner, and a user can own several. Shared vaults come later, by giving a vault more members. Replaces the single-vault assumption in v0.3. | Andy's choice, December 30, 2026. There will be one user at first, who may want frontier and local models to reach different sets of documents. |
+| 13 | Version 1 includes the groundwork for 12: a vault membership list with read or edit access, permanent user and vault IDs, a vault named and access checked on every request, API tokens tied to one user and one vault, and separate note and state folders per vault. The web app can switch between a user's vaults. Access applies to whole vaults, not folders. *Proposed; Andy asked for a recommendation.* | Hard to add later. A vault shares one Git history, so hiding one folder is not reliable. |
 
 ## Results from the first milestone
 
