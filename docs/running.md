@@ -47,9 +47,28 @@ If nobody can sign in, use the server command: `docker compose exec branchmark n
 Any OpenID Connect provider should work. It was made with Pocket ID in mind and has been tested only against a test provider.
 
 1. In the provider, add a client with the callback address `https://notes.example.com/api/oidc/callback`. Make it a public client with PKCE if you can, because that needs no secret.
-2. In `.env`, set `OIDC_ISSUER` to the provider's address, `OIDC_CLIENT_ID`, and `OIDC_NAME` to what the button should say. Set `OIDC_CLIENT_SECRET` only for a client that has one.
+2. In `.env`, fill in the settings below.
 3. Restart with `docker compose up -d`.
 4. Each person signs in once with their password and connects the provider under Settings, Account.
+
+For example, with Pocket ID at `id.example.com`:
+
+```bash
+OIDC_ISSUER=https://id.example.com
+OIDC_CLIENT_ID=the-client-id-from-the-provider
+OIDC_CLIENT_SECRET=
+OIDC_NAME=Pocket ID
+```
+
+- **`OIDC_ISSUER`** is the provider's full address, including `https://`. A host name alone, such as `id.example.com`, is refused and Branchmark does not start. Plain `http://` works only for localhost.
+  - It is the provider's address, not Branchmark's.
+  - Some providers have a path in it, such as `https://id.example.com/realms/home` for Keycloak. Keep the path, and copy a slash at its end exactly as the provider has it.
+  - Leave out `/.well-known/openid-configuration`. Branchmark adds that itself.
+  - To check it, open `<OIDC_ISSUER>/.well-known/openid-configuration` in a browser. The page shows a value called `issuer`, and that is what belongs here.
+  - Both your browser and the Branchmark container must be able to reach it.
+- **`OIDC_CLIENT_ID`** is what the provider shows for the client you added. Set it and `OIDC_ISSUER` together, or leave both empty to turn single sign-on off.
+- **`OIDC_CLIENT_SECRET`** is only for a client that has one. Leave it empty for a public client.
+- **`OIDC_NAME`** is what the sign-in button calls the provider.
 
 A stranger with an account at the provider gets no access, because accounts are never made or matched automatically. Passwords keep working, so a broken provider cannot lock you out. Switching someone off at the provider does not end their sessions here. Switch them off in Branchmark too.
 
