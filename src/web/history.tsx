@@ -1,22 +1,10 @@
 import { useEffect, useMemo, useState } from "react";
 import { ApiError, api, messageOf, query, type HistoryEntry, type Version } from "./api.ts";
-import { GAP_MS } from "./changes.ts";
+import { grouped, type Group as Grouped } from "../shared/changes.ts";
 import type { NoteSession } from "./session.ts";
 import { Dialog, Diff, Form, IconButton, ago } from "./ui.tsx";
 
-/** Saves close together by the same person or app, shown as one. Newest first. */
-interface Group { newest: HistoryEntry; oldest: HistoryEntry; saves: number }
-
-export function grouped(entries: HistoryEntry[]): Group[] {
-  const groups: Group[] = [];
-  for (const entry of entries) {
-    const last = groups.at(-1);
-    const joins = last && entry.action === "edited" && last.oldest.action === "edited" && entry.source === last.oldest.source && entry.author === last.oldest.author &&
-      entry.source !== "external" && Date.parse(last.oldest.time) - Date.parse(entry.time) < GAP_MS;
-    if (joins) { last.oldest = entry; last.saves++; } else groups.push({ newest: entry, oldest: entry, saves: 1 });
-  }
-  return groups;
-}
+type Group = Grouped<HistoryEntry>;
 
 export const who = (e: Pick<HistoryEntry, "source" | "userId" | "author">, userId: string) =>
   e.source === "outside" ? "Another program" : e.source === "system" ? "Branchmark" : e.source === "web" && e.userId === userId ? "You" : e.author;

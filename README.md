@@ -101,7 +101,7 @@ Tests create temporary vaults and never touch your notes.
 | `src/server/links/` | Finding links, where they lead, and what a move must change |
 | `src/server/search/` | Full-text search |
 | `src/server/http/` | Web server, sign-in, the web app's API, live changes |
-| `src/server/mcp/` | MCP server and its five tools |
+| `src/server/mcp/` | MCP server and its tools |
 | `src/web/` | The web app (React, CodeMirror and Mermaid). `live.tsx` is live preview |
 | `src/shared/` | How `[[links]]` are written, for the server and the web app |
 | `tests/browser/` | Tests of the built app in a real browser |

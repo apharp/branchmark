@@ -120,10 +120,10 @@ describe("the official MCP client", () => {
     await first.transport.finishAuth(new URL(body.url).searchParams);
     const second = await connectClient();
     await second.done;
-    expect((await second.client.listTools()).tools.map((t) => t.name)).toEqual(["list_tree", "search_notes", "read_note"]);
+    expect((await second.client.listTools()).tools.map((t) => t.name)).toEqual(["list_tree", "search_notes", "read_note", "recent_changes", "get_note_history", "compare_revisions"]);
     const before = saved.tokens.access_token;
     saved.tokens = { ...saved.tokens, access_token: "bmo_expired" };
-    expect((await second.client.listTools()).tools).toHaveLength(3);
+    expect((await second.client.listTools()).tools).toHaveLength(6);
     expect(saved.tokens.access_token).not.toBe(before);
     expect(grant(saved.tokens.access_token)).not.toBeNull();
     await second.client.close();

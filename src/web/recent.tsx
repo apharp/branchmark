@@ -1,10 +1,12 @@
 import { useEffect, useMemo, useState } from "react";
 import { api, messageOf, query, type RecentEntry, type RecentFile, type VaultInfo } from "./api.ts";
-import { changesOf, type Change } from "./changes.ts";
+import { changesOf, type Change as Joined } from "../shared/changes.ts";
 import { who } from "./history.tsx";
 import { noteUrl } from "./paths.ts";
 import { Page } from "./pages.tsx";
 import { Diff, Link, ago, count } from "./ui.tsx";
+
+type Change = Joined<RecentEntry>;
 
 const short = (path: string) => path.replace(/\.md$/i, "");
 const DONE = { added: "Created", edited: "Edited", deleted: "Deleted", moved: "Moved" };

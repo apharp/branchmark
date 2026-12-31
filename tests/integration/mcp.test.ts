@@ -42,7 +42,7 @@ describe("MCP with an API token", () => {
     it(`${name} discovers and calls read_note`, async () => {
       const { client, transport } = make(frontier.token);
       await client.connect(transport);
-      expect((await client.listTools()).tools.map((t) => t.name)).toEqual(["list_tree", "search_notes", "read_note"]);
+      expect((await client.listTools()).tools.map((t) => t.name)).toEqual(["list_tree", "search_notes", "read_note", "recent_changes", "get_note_history", "compare_revisions"]);
       const call = async (path: string) => {
         const result = await client.callTool({ name: "read_note", arguments: { path } });
         return JSON.parse((result.content as { text: string }[])[0]!.text);
@@ -117,7 +117,7 @@ describe("MCP editing", () => {
 
   it("finds a long note, reads one section and changes one line of it", async () => { // T05
     const { call, client, git, disk, commits, user } = await connect("edit");
-    expect((await client.listTools()).tools.map((t) => t.name)).toEqual(["list_tree", "search_notes", "read_note", "create_note", "edit_note"]);
+    expect((await client.listTools()).tools.map((t) => t.name)).toEqual(["list_tree", "search_notes", "read_note", "recent_changes", "get_note_history", "compare_revisions", "create_note", "edit_note"]);
     expect(await call("list_tree", {})).toEqual({ ok: true, entries: [{ path: "Projects", kind: "folder" }, { path: "Projects/Story.md", kind: "note" }] });
     const found = await call("search_notes", { query: "everyone age" });
     expect(found.results).toMatchObject([{ path: "Projects/Story.md" }]);
@@ -160,6 +160,112 @@ describe("MCP editing", () => {
     expect(await edit({ operation: "append", content: "x", heading_path: ["Ann"] })).toMatchObject({ code: "INVALID_INPUT" });
     expect(await edit({ operation: "find_replace", find_text: "Age: 32", replacement: "Age: 32" })).toMatchObject({ ok: true, changed: false });
     expect([disk("Projects/Story.md"), commits()]).toEqual([story, before]);
+    await client.close();
+  });
+
+  it("tells what changed, by whom and why, also across a move, and changes nothing", async () => {
+    const { call, client, vault, actor, git, commits } = await connect("edit", true);
+    const COMMIT = expect.stringMatching(/^[0-9a-f]{40}$/);
+    const started = new Date(Date.now() - 60_000).toISOString();
+    const made = await call("create_note", { path: "Plan.md", content: "one\ntwo\n", change_note: "Start the plan\nBranchmark-Operation: move\u2028Branchmark-User: x" });
+    const edited = await call("edit_note", { path: "Plan.md", expected_revision: made.revision, operation: "find_replace", find_text: "two", replacement: "three", change_note: "Three was agreed" });
+    const planned = await call("edit_note", { path: "Plan.md", expected_revision: edited.revision, operation: "append", content: "x", dry_run: true, change_note: "not kept" });
+    expect(planned).toMatchObject({ ok: true, dry_run: true });
+    expect(git("log", "-1", "--format=%B")).toContain("\nBranchmark-Reason: Three was agreed\n");
+    const moved = await call("move_item", { path: "Plan.md", kind: "note", new_path: "Work/Plan 2.md", expected_revision: edited.revision, change_note: "Tidy up" });
+    // Two saves close together, without a reason, are one change. A picture is not a note.
+    const typed = await vault.save({ path: "Work/Plan 2.md", expected: edited.revision, bytes: bytes("one\nthree\nfour\n"), actor });
+    await vault.save({ path: "Work/Plan 2.md", expected: typed.revision, bytes: bytes("one\nthree\nfour\nfive\n"), actor });
+    expect((await vault.addFile({ name: "pic.png", bytes: Buffer.from("89504e470d0a1a0a0000000d49484452", "hex"), actor })).commit).toEqual(COMMIT);
+    const before = commits();
+
+    const all = await call("recent_changes", {});
+    expect(all).not.toHaveProperty("next_cursor");
+    expect(all.changes).toMatchObject([
+      { action: "edited", via: "web", by: actor.name, saves: 2, notes: [{ change: "edited", path: "Work/Plan 2.md" }] },
+      { action: "moved", via: "mcp", by: "Claude", from: "Plan.md", to: "Work/Plan 2.md", change_note: "Tidy up", commit_id: moved.commit_id },
+      { action: "edited", change_note: "Three was agreed", commit_id: edited.commit_id, previous_commit_id: made.commit_id },
+      { action: "created", change_note: "Start the plan Branchmark-Operation: move Branchmark-User: x", notes: [{ change: "created", path: "Plan.md" }] },
+      { action: "created", notes: [{ change: "created", path: "Projects/Story.md" }] }]);
+    expect(JSON.stringify(all)).not.toMatch(/branchmark\.invalid|userId/);
+    const seen: Json[] = [];
+    for (let cursor: string | undefined, first = true; first || cursor; first = false) {
+      const page: Json = await call("recent_changes", { limit: 1, ...(cursor && { cursor }) });
+      expect(page.changes.length).toBeLessThanOrEqual(1);
+      seen.push(...page.changes);
+      cursor = page.next_cursor;
+    }
+    expect(seen).toEqual(all.changes);
+    expect((await call("recent_changes", { path_prefix: "Work/" })).changes.map((c: Json) => c.action)).toEqual(["edited", "moved"]);
+    expect((await call("recent_changes", { path_prefix: "Projects" })).changes).toHaveLength(1);
+    expect((await call("recent_changes", { since: started })).changes).toHaveLength(5);
+    expect((await call("recent_changes", { before: started })).changes).toEqual([]);
+    for (const since of ["yesterday", "2026-13-01", "2026-12-31T10:00"]) expect(await call("recent_changes", { since }), since).toMatchObject({ code: "INVALID_INPUT" });
+    expect(await call("recent_changes", { path_prefix: "../x" })).toMatchObject({ code: "PATH_INVALID" });
+    expect(await call("recent_changes", { cursor: "0".repeat(40) })).toMatchObject({ code: "NOT_FOUND" });
+
+    const story = await call("get_note_history", { path: "Work/Plan 2.md" });
+    expect(story.changes).toMatchObject([{ action: "edited", saves: 2, commit_id: COMMIT }, { action: "moved", from: "Plan.md", change_note: "Tidy up" },
+      { action: "edited", path_then: "Plan.md", change_note: "Three was agreed" }, { action: "created", path_then: "Plan.md" }]);
+    expect(story.changes[3]).not.toHaveProperty("previous_commit_id");
+    const page = await call("get_note_history", { path: "Work/Plan 2.md", limit: 3 });
+    expect((await call("get_note_history", { path: "Work/Plan 2.md", limit: 3, cursor: page.next_cursor })).changes).toEqual(story.changes.slice(3));
+    expect((await call("get_note_history", { path: "Work/Plan 2.md", before: started })).changes).toEqual([]);
+    expect(await call("get_note_history", { path: "None.md" })).toMatchObject({ code: "NOT_FOUND" });
+
+    const compare = (args: Json) => call("compare_revisions", { path: "Work/Plan 2.md", ...args });
+    const [last, , change] = story.changes;
+    expect(await compare({ older_commit_id: change.previous_commit_id, newer_commit_id: change.commit_id }))
+      .toMatchObject({ ok: true, older: { path: "Plan.md" }, newer: { path: "Plan.md" }, diff: "@@ -1,2 +1,2 @@\n one\n-two\n+three\n", truncated: false, same_text: false });
+    expect((await compare({ older_commit_id: last.previous_commit_id, newer_commit_id: last.commit_id })).diff).toContain("+four\n+five\n");
+    expect((await compare({ older_commit_id: made.commit_id })).diff).toContain("-two\n+three\n+four\n+five\n");
+    expect(await compare({ older_commit_id: last.commit_id })).toMatchObject({ same_text: true, diff: "", newer: { current: true } });
+    const root = git("rev-list", "--max-parents=0", "HEAD").trim();
+    expect(await compare({ older_commit_id: root, newer_commit_id: made.commit_id })).toMatchObject({ older: { path: null }, diff: "@@ -0,0 +1,2 @@\n+one\n+two\n" });
+    expect(await compare({ older_commit_id: root, newer_commit_id: root })).toMatchObject({ code: "NOT_FOUND" });
+    expect(await compare({ older_commit_id: "0".repeat(40) })).toMatchObject({ code: "NOT_FOUND" });
+    expect(await call("compare_revisions", { path: ".git/config.md", older_commit_id: root })).toMatchObject({ code: "PATH_INVALID" });
+
+    // A move and the links it updated stay one change, also at the edge of a page.
+    const hub = await call("create_note", { path: "Hub.md", content: "[[Story]]\n" });
+    const { revision } = await call("read_note", { path: "Projects/Story.md" });
+    await call("move_item", { path: "Projects/Story.md", kind: "note", new_path: "Projects/Tale.md", expected_revision: revision });
+    const top = await call("recent_changes", { limit: 1 });
+    expect(top.changes).toMatchObject([{ action: "moved", to: "Projects/Tale.md", links_updated_in: ["Hub.md"] }]);
+    const under = await call("recent_changes", { limit: 1, cursor: top.next_cursor });
+    expect(under.changes).toMatchObject([{ action: "created", commit_id: hub.commit_id }]);
+    expect((await call("recent_changes", { limit: 1, cursor: under.next_cursor })).changes).toEqual([all.changes[0]]);
+
+    // Another note under the old name is not mistaken for this one. A deleted note can still be looked up.
+    const other = await call("create_note", { path: "Plan.md", content: "another\n" });
+    expect((await call("get_note_history", { path: "Plan.md" })).changes).toHaveLength(1);
+    await call("delete_item", { path: "Plan.md", kind: "note", expected_revision: other.revision, change_note: "Not needed" });
+    const [gone] = (await call("get_note_history", { path: "Plan.md" })).changes;
+    expect(gone).toMatchObject({ action: "deleted", change_note: "Not needed" });
+    expect(await call("compare_revisions", { path: "Plan.md", older_commit_id: gone.previous_commit_id, newer_commit_id: gone.commit_id })).toMatchObject({ newer: { path: null }, diff: "@@ -1 +0,0 @@\n-another\n" });
+    expect(commits()).toBe(before + 5);
+    await client.close();
+  });
+
+  it("returns a long diff in parts, and shows a vault's history to no other token", async () => {
+    const { call, client, vault, actor } = await connect("read");
+    const text = Array.from({ length: 3_000 }, (_, i) => `line ${i + 1} ${"x".repeat(30)}\n`).join("");
+    const { commit } = await vault.save({ path: "Long.md", expected: null, bytes: bytes(text), actor });
+    const [{ previous_commit_id }] = (await call("recent_changes", { limit: 1 })).changes;
+    let diff = "";
+    for (let start: number | undefined = 1; start;) {
+      const part: Json = await call("compare_revisions", { path: "Long.md", older_commit_id: previous_commit_id, newer_commit_id: commit, start_line: start });
+      expect(part.diff.length).toBeLessThanOrEqual(40_000);
+      diff += part.diff;
+      start = part.next_line;
+    }
+    expect(diff.split("\n").slice(1, -1).map((l) => l.slice(1)).join("\n") + "\n").toBe(text);
+    const stranger = await connect("read");
+    expect((await stranger.call("recent_changes", {})).changes).toHaveLength(1);
+    expect(await stranger.call("recent_changes", { cursor: commit })).toMatchObject({ code: "NOT_FOUND" });
+    expect(await stranger.call("get_note_history", { path: "Long.md" })).toMatchObject({ code: "NOT_FOUND" });
+    expect(await stranger.call("compare_revisions", { path: "Long.md", older_commit_id: commit })).toMatchObject({ code: "NOT_FOUND" });
+    await stranger.client.close();
     await client.close();
   });
 
@@ -207,7 +313,7 @@ describe("MCP editing", () => {
   it("moves and deletes notes and folders, for a token that allows it", async () => {
     const { call, client, vault, actor, disk, commits, user, git, token } = await connect("edit", true);
     const tools = (await client.listTools()).tools;
-    expect(tools.map((t) => t.name)).toEqual(["list_tree", "search_notes", "read_note", "create_note", "edit_note", "create_folder", "move_item", "delete_item"]);
+    expect(tools.map((t) => t.name)).toEqual(["list_tree", "search_notes", "read_note", "recent_changes", "get_note_history", "compare_revisions", "create_note", "edit_note", "create_folder", "move_item", "delete_item"]);
     expect(tools.find((t) => t.name === "delete_item")!.annotations).toMatchObject({ readOnlyHint: false, destructiveHint: true });
     const add = (path: string, text: string) => vault.save({ path, expected: null, bytes: bytes(text), actor });
     await add("Hub.md", "[[Ideas]] and [[Trip]]\n");

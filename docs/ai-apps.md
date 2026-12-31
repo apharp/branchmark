@@ -108,6 +108,9 @@ The `OIDC_` settings in `.env` are something else. They let people sign in to Br
 | `list_tree` | Lists folders and notes | |
 | `search_notes` | Searches names, headings, tags and text | |
 | `read_note` | Reads a note, a section or some lines | |
+| `recent_changes` | Lists what was created, edited, moved or deleted, in the whole vault or one folder, and since when you like | |
+| `get_note_history` | Lists one note's changes, also from before it was renamed | |
+| `compare_revisions` | Shows what changed in a note between two points in its history, or since one of them | |
 | `create_note` | Makes a new note. Never replaces one | Editing |
 | `edit_note` | Makes one small change to a note | Editing |
 | `create_folder` | Makes an empty folder | Moving and deleting |
@@ -116,6 +119,9 @@ The `OIDC_` settings in `.env` are something else. They let people sign in to Br
 
 - An app can open one vault. For another vault, connect it again or make another token.
 - An app that may edit can change any note in that vault. Every change is in History and can be undone.
+- An app that may only read can also read the vault's history. That includes older versions of notes, and notes that were deleted.
+- When an app changes something, it can add a short note that says why. The note is kept in the Git commit, and other apps see it in the history. The web app does not show it yet.
+- Several saves of one note within 30 minutes of each other are listed as one change, unless one of them says why it was made.
 - Nothing an app deletes is gone. You can restore it from the trash, and only a person can empty the trash.
 - An app has to look at what is in a folder before it can move or delete it. Folders with more than 200 files are left to you, in the web app.
 - Tokens made before version 2.2 cannot move or delete. Make a new token to allow it.

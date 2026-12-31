@@ -47,7 +47,7 @@ async function use(url: string, code: string) {
   assert.match((await reader.read()).value!, /connected/);
 
   const { client, use } = await mcp(url, token);
-  assert.equal((await client.listTools()).tools.length, 5);
+  assert.equal((await client.listTools()).tools.length, 8);
   const [hit] = (await use("search_notes", { query: "\"Line 345\"" })).results;
   const { revision } = await use("read_note", { path: hit.path, start_line: 340, end_line: 350 });
   const edit = await use("edit_note", { path: hit.path, expected_revision: revision, operation: "find_replace", find_text: "Line 345 ", replacement: "Changed 345 " });

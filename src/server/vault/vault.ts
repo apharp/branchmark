@@ -5,7 +5,7 @@ import { VaultError } from "../errors.ts";
 import { waitForLock } from "../lock.ts";
 import { Git, blobId, type GitFile } from "../git/git.ts";
 import { LinkIndex, type Plan } from "../links/index.ts";
-import { checkCommit, compare, history, readVersion, type Version } from "./history.ts";
+import { checkCommit, compare, history, readVersion, versionsAt, type Version } from "./history.ts";
 import { MANY, OutsideScanner, SETTLE_MS, changeKey, keyPaths, visible, type HeldChange, type OutsideChange } from "./outside.ts";
 import { ATTACHMENTS, checkFile, isAttachment, numbered } from "./files.ts";
 import { isHidden, isNote, locate, type Kind } from "./paths.ts";
@@ -27,10 +27,12 @@ export interface SaveRequest {
   bytes: Uint8Array;
   actor: Actor;
   requestId?: string;
+  /** Why, in a few words. Kept in the commit. */
+  reason?: string | undefined;
 }
 export interface SaveResult { changed: boolean; revision: string; commit: string }
 
-interface Request { actor: Actor; requestId?: string }
+interface Request { actor: Actor; requestId?: string; /** Why, in a few words. Kept in the commit. */ reason?: string | undefined }
 /** For a note, `expected` is its revision. For a folder, it is the revision from inspect(). */
 interface ItemRequest extends Request { path: string; kind: Kind; expected: string }
 /** The commit is null when Git tracks nothing in the item. */
@@ -98,7 +100,7 @@ interface LinksEntry {
 }
 type JournalEntry = SaveEntry | ItemEntry;
 type Change = { path: string; mode: string; blob: string } | { path: string; blob: null };
-interface Description { operation: string; summary: string; trailers?: Record<string, string> }
+interface Description { operation: string; summary: string; trailers?: Record<string, string>; reason?: string | undefined }
 
 export const revisionOf = (bytes: Uint8Array) => `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
 
@@ -235,6 +237,8 @@ export class Vault {
 
   history(path: string, limit = 100) { return history(this.git, path, limit); }
   version(version: Version) { return readVersion(this.git, version); }
+  /** The note at a path as it was right after each commit, whatever it was called then. */
+  versionsAt(path: string, commits: string[]) { return versionsAt(this.git, path, commits); }
   compare(older: Version | null, newer: Version | { current: string } | null) { return compare(this.git, older, newer); }
 
   async listTrash() {
@@ -443,13 +447,13 @@ export class Vault {
     return this.#exclusive(() => this.#move(request));
   }
 
-  async #move({ path, kind, expected, to, links = false, actor, requestId = randomUUID() }: ItemRequest & { to: string; links?: boolean }): Promise<MoveResult> {
+  async #move({ path, kind, expected, to, links = false, actor, requestId = randomUUID(), reason }: ItemRequest & { to: string; links?: boolean }): Promise<MoveResult> {
     const { inode, files, tracked, ...head } = await this.#examine(path, kind, expected);
     if (to.startsWith(`${path}/`)) throw new VaultError("PATH_INVALID", "A folder cannot be moved into itself.");
     await this.#free(to, kind, path);
     const moved = files.map((f) => ({ ...f, path: to + f.path.slice(path.length) }));
     const commit = files.length ? await this.#buildCommit(head.parent, [...files.map((f) => ({ path: f.path, blob: null })), ...moved], actor, requestId,
-      { operation: "move", summary: `${path} to ${to}`, trailers: { From: path, To: to } }) : null;
+      { operation: "move", summary: `${path} to ${to}`, trailers: { From: path, To: to }, reason }) : null;
     await this.#onStep("objects");
     const { entry, left } = links ? await this.#prepareLinks(path, to, head, actor, requestId) : { entry: null, left: [] };
     await this.#onStep("links journal");
@@ -622,11 +626,11 @@ export class Vault {
   /** Deletes a note or folder, keeping all that is needed to restore it. */
   trash(request: ItemRequest): Promise<ItemResult & { id: string }> { return this.#exclusive(() => this.#trashItem(request)); }
 
-  async #trashItem({ path, kind, expected, actor, requestId = randomUUID() }: ItemRequest): Promise<ItemResult & { id: string }> {
+  async #trashItem({ path, kind, expected, actor, requestId = randomUUID(), reason }: ItemRequest): Promise<ItemResult & { id: string }> {
     const { file, inode, files, tracked, tree, branch, parent } = await this.#examine(path, kind, expected);
     const id = randomUUID();
     const commit = files.length ? await this.#buildCommit(parent, files.map((f) => ({ path: f.path, blob: null })), actor, requestId,
-      { operation: "trash", summary: path, trailers: { From: path } }) : null;
+      { operation: "trash", summary: path, trailers: { From: path }, reason }) : null;
     try {
       await this.#trash.stage({ id, path, kind, deletedAt: new Date().toISOString(), deletedBy: actor.name, userId: actor.userId ?? null, commit, tree, tracked }, file);
     } catch (error) {
@@ -800,7 +804,7 @@ export class Vault {
     await this.#finish(entry);
   }
 
-  async #save({ path, expected, bytes, actor, requestId = randomUUID() }: SaveRequest, operation: string, note = "", kind: Kind = operation === "attach" ? "file" : "note"): Promise<SaveResult> {
+  async #save({ path, expected, bytes, actor, requestId = randomUUID(), reason }: SaveRequest, operation: string, note = "", kind: Kind = operation === "attach" ? "file" : "note"): Promise<SaveResult> {
     const { file, exists, clash } = await locate(this.root, path, kind);
     if (clash !== null) throw new VaultError("ALREADY_EXISTS", "A name there differs only by capitals or accents.", { path: clash });
     const before = exists ? await readOrNull(file) : null;
@@ -816,7 +820,7 @@ export class Vault {
 
     // Everything Git needs is stored before the note is touched.
     const blob = await this.git.text(["hash-object", "-w", "--no-filters", "--stdin"], { input: bytes });
-    const commit = await this.#buildCommit(parent, [{ path, mode: tracked?.mode ?? "100644", blob }], actor, requestId, { operation, summary: path + note });
+    const commit = await this.#buildCommit(parent, [{ path, mode: tracked?.mode ?? "100644", blob }], actor, requestId, { operation, summary: path + note, reason });
     await this.#onStep("objects");
 
     const id = randomUUID();
@@ -869,7 +873,7 @@ export class Vault {
   }
 
   /** Builds a commit that changes exactly these paths. Nothing points to it yet. */
-  async #buildCommit(parent: string, changes: Change[], actor: Actor, requestId: string, { operation, summary, trailers = {} }: Description) {
+  async #buildCommit(parent: string, changes: Change[], actor: Actor, requestId: string, { operation, summary, trailers = {}, reason }: Description) {
     const index = join(this.#work, randomUUID());
     const env = { GIT_INDEX_FILE: index };
     try {
@@ -883,7 +887,8 @@ export class Vault {
       const clean = (s: string) => s.replace(/[\p{Cc}\p{Zl}\p{Zp}]/gu, " ");
       const source = actor.kind === "mcp" ? `mcp (${clean(actor.name)})` : actor.kind;
       const lines = [`Actor: ${clean(actor.kind)}/${clean(actor.name)}`, ...(actor.userId ? [`User: ${clean(actor.userId)}`] : []),
-        `Request: ${clean(requestId)}`, `Operation: ${operation}`, ...Object.entries(trailers).map(([k, v]) => `${k}: ${JSON.stringify(v)}`)];
+        `Request: ${clean(requestId)}`, `Operation: ${operation}`, ...Object.entries(trailers).map(([k, v]) => `${k}: ${JSON.stringify(v)}`),
+        ...(reason?.trim() ? [`Reason: ${clean(reason).trim()}`] : [])];
       const message = `${source}: ${operation} ${clean(summary)}\n\n${lines.map((l) => `Branchmark-${l}\n`).join("")}`;
       const author = { GIT_AUTHOR_NAME: clean(actor.name).replace(/[<>]/g, "") || "Branchmark", GIT_AUTHOR_EMAIL: `${actor.kind}@branchmark.invalid`,
         GIT_COMMITTER_NAME: "Branchmark", GIT_COMMITTER_EMAIL: "app@branchmark.invalid" };
