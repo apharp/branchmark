@@ -131,4 +131,5 @@ The `OIDC_` settings in `.env` are something else. They let people sign in to Br
 | "This app can't be connected" | The page says why. Start again in the app. If it keeps happening, use a token. |
 | The app asks you to connect again | The connection reached its end, was ended in Settings, or was not used for 90 days. |
 | The app cannot reach the server | Claude, ChatGPT and the OpenAI API need an address that is open to the internet. |
+| ChatGPT lists notes, but reading one gives `{}` | A fault in ChatGPT that Branchmark up to 2.3.1 runs into. Upgrade to a newer version. |
 | The app can read but not edit | The token is for reading only, or you may only read that vault. Make one for editing, or connect again and choose editing. |

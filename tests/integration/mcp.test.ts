@@ -47,7 +47,7 @@ describe("MCP with an API token", () => {
         const result = await client.callTool({ name: "read_note", arguments: { path } });
         return JSON.parse((result.content as { text: string }[])[0]!.text);
       };
-      expect(await call("Projects/Story Bible.md")).toEqual({ ok: true, path: "Projects/Story Bible.md", revision: revisionOf(bytes("Age: 32\r\n")), content: "Age: 32\r\n", start_line: 1, end_line: 1, total_lines: 1, truncated: false });
+      expect(await call("Projects/Story Bible.md")).toEqual({ ok: true, path: "Projects/Story Bible.md", revision: revisionOf(bytes("Age: 32\r\n")), text: "Age: 32\r\n", start_line: 1, end_line: 1, total_lines: 1, truncated: false });
       expect(await call("../secret.md")).toMatchObject({ ok: false, code: "PATH_INVALID" });
       await client.close();
     });
@@ -64,8 +64,8 @@ describe("MCP with an API token", () => {
       read(frontier.token, "Projects/Story Bible.md"), read(local.token, "Private.md"),
       read(frontier.token, "Private.md"), read(local.token, "Projects/Story Bible.md"),
     ]);
-    expect(a).toMatchObject({ ok: true, content: "Age: 32\r\n" });
-    expect(b).toMatchObject({ ok: true, content: "local only\n" });
+    expect(a).toMatchObject({ ok: true, text: "Age: 32\r\n" });
+    expect(b).toMatchObject({ ok: true, text: "local only\n" });
     expect(c).toMatchObject({ ok: false, code: "NOT_FOUND" });
     expect(d).toMatchObject({ ok: false, code: "NOT_FOUND" });
   });
@@ -106,7 +106,10 @@ describe("MCP editing", () => {
     const call = async (name: string, args: Json): Promise<Json> => {
       const result = await client.callTool({ name, arguments: args });
       const text = (result.content as { text: string }[])[0]!.text;
-      try { return JSON.parse(text); } catch { return { ok: false, text }; }
+      let answer: Json;
+      try { answer = JSON.parse(text); } catch { return { ok: false, text }; }
+      expect(answer, `${name} must not answer with a field named content, which ChatGPT shows as {}`).not.toHaveProperty("content");
+      return answer;
     };
     const git = (...args: string[]) => execFileSync("git", args, { cwd: join(root, folder) }).toString();
     return { user, id, vault, actor, token, client, call, git, disk: (path: string) => readFileSync(join(root, folder, path), "utf8"), commits: () => Number(git("rev-list", "--count", "HEAD")) };
@@ -119,7 +122,7 @@ describe("MCP editing", () => {
     const found = await call("search_notes", { query: "everyone age" });
     expect(found.results).toMatchObject([{ path: "Projects/Story.md" }]);
     const read = await call("read_note", { path: "Projects/Story.md", section: ["Characters", "Ann"] });
-    expect(read).toMatchObject({ content: "### Ann\r\n\r\nAge: 32\r\n\r\n", truncated: false, revision: found.results[0].revision });
+    expect(read).toMatchObject({ text: "### Ann\r\n\r\nAge: 32\r\n\r\n", truncated: false, revision: found.results[0].revision });
     const edit = { path: "Projects/Story.md", expected_revision: read.revision, operation: "find_replace", find_text: "Age: 32", replacement: "Age: 34" };
 
     const before = commits();
@@ -181,12 +184,12 @@ describe("MCP editing", () => {
     let all = "";
     for (let start: number | undefined = 1; start;) {
       const part: Json = await call("read_note", { path: "Long.md", start_line: start });
-      expect(part.content.length).toBeLessThanOrEqual(40_000);
-      all += part.content;
+      expect(part.text.length).toBeLessThanOrEqual(40_000);
+      all += part.text;
       start = part.next_line;
     }
     expect(all).toBe(lines.join(""));
-    expect(await call("read_note", { path: "Long.md", start_line: 2, end_line: 3 })).toMatchObject({ content: lines.slice(1, 3).join(""), total_lines: 3_000, truncated: false });
+    expect(await call("read_note", { path: "Long.md", start_line: 2, end_line: 3 })).toMatchObject({ text: lines.slice(1, 3).join(""), total_lines: 3_000, truncated: false });
     expect(await call("read_note", { path: "Long.md", start_line: 3_001 })).toMatchObject({ code: "INVALID_INPUT" });
     expect(await call("read_note", { path: "Wide.md" })).toMatchObject({ truncated: true, line_truncated: true });
     const seen: string[] = [];
