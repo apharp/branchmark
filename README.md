@@ -9,7 +9,7 @@ A self-hosted Markdown workspace. Notes stay ordinary files in ordinary folders,
 You need Docker and an HTTPS address. To try it on one computer, use `BASE_URL=http://localhost:8080`.
 
 1. Copy `.env.example` to `.env` and fill it in. Create the vault, state, notes and backup folders, owned by the user you named.
-2. Start it with `docker compose up -d --build`.
+2. Start it with `docker compose up -d`. Add `--build` to build it from the source instead of downloading the image.
 3. Open the address in a browser and create your account. Unless the address is on localhost, it asks for the setup code that `docker compose logs branchmark` shows.
 4. Start an empty vault, or open a folder of notes from the notes folder. The app shows what is in it first, and works on a copy unless you say otherwise.
 

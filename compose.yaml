@@ -1,5 +1,7 @@
 services:
   branchmark:
+    image: ghcr.io/apharp/branchmark:${VERSION:-latest}
+    # Only used with --build, from a copy of the source.
     build: .
     init: true
     restart: unless-stopped

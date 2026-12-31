@@ -1,6 +1,7 @@
 # Adds a real HTTPS proxy in front of the ordinary compose file, for the release tests.
 services:
   branchmark:
+    image: !reset null # always this run's own build
     networks:
       default:
   proxy:

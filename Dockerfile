@@ -18,6 +18,7 @@ FROM node:26.15.1-trixie-slim
 RUN apt-get update && apt-get install -y --no-install-recommends git openssh-client libnss-wrapper && rm -rf /var/lib/apt/lists/* \
   && rm -rf /usr/local/lib/node_modules /usr/local/bin/npm /usr/local/bin/npx /opt/yarn-* /usr/local/bin/yarn* \
   && mkdir /vault /state /notes /backup && chown node:node /vault /state /backup
+LABEL org.opencontainers.image.source=https://github.com/apharp/branchmark
 WORKDIR /app
 COPY --from=packages /app/node_modules ./node_modules
 # Files may be private to their owner on the host, but any user can run the container.

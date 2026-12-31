@@ -1,0 +1,56 @@
+# Tests the production image on real Intel/AMD and ARM machines. On main, publishes those same images as one.
+name: Image
+on:
+  push:
+    branches: ["**"]
+  workflow_dispatch:
+concurrency:
+  group: image-${{ github.ref }}
+permissions: {}
+env:
+  NAME: ghcr.io/${{ github.repository }}
+
+jobs:
+  test:
+    strategy:
+      matrix:
+        include:
+          - { arch: amd64, runner: ubuntu-24.04 }
+          - { arch: arm64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    permissions: { contents: read, packages: write }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: { node-version: 26.15.1 }
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - run: npm run typecheck
+      - run: npm run test:image
+      - name: Publish the tested image for ${{ matrix.arch }}
+        if: github.ref == 'refs/heads/main'
+        env: { TOKEN: "${{ github.token }}" }
+        run: |
+          echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker tag branchmark:release "$NAME:$GITHUB_SHA-${{ matrix.arch }}"
+          docker push "$NAME:$GITHUB_SHA-${{ matrix.arch }}"
+
+  publish:
+    if: github.ref == 'refs/heads/main'
+    needs: test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions: { contents: read, packages: write }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - name: Join both under the version, the commit and latest
+        env: { TOKEN: "${{ github.token }}" }
+        run: |
+          echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          version=$(jq -r .version package.json)
+          docker buildx imagetools create -t "$NAME:$version" -t "$NAME:$GITHUB_SHA" -t "$NAME:latest" \
+            "$NAME:$GITHUB_SHA-amd64" "$NAME:$GITHUB_SHA-arm64"
+          docker buildx imagetools inspect "$NAME:$version"

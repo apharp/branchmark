@@ -1,6 +1,6 @@
 # Running Branchmark
 
-Commands are run in the folder that holds `compose.yaml`.
+Commands are run in the folder that holds `compose.yaml`. That file and `.env` are all the server needs. The image `ghcr.io/apharp/branchmark` is for Intel, AMD and ARM.
 
 ## Set up
 
@@ -8,7 +8,7 @@ You need Docker and an HTTPS address. For one computer only, use `BASE_URL=http:
 
 1. Copy `.env.example` to `.env` and fill it in.
 2. Create the vault, state, notes and backup folders. They must belong to the user in `APP_UID` and `APP_GID`. Docker makes missing folders as root, and Branchmark then cannot write to them.
-3. Start it: `docker compose up -d --build`.
+3. Start it: `docker compose up -d`. From a copy of the source, `docker compose up -d --build` builds the image instead.
 4. Open the address and create your account. The setup code is in `docker compose logs branchmark`.
 
 Keep the vault and state folders on a local disk. Network disks do not lock and replace files reliably.
@@ -108,11 +108,11 @@ To get back one note, use History, Recent changes or the trash in the app instea
 ## Upgrade
 
 1. Make a backup.
-2. Get the new version, then run `docker compose up -d --build --pull always`.
+2. If `.env` names a `VERSION`, change it. Then run `docker compose pull` and `docker compose up -d`. If you build it yourself, get the new source and run `docker compose build --pull` instead of the first command.
 
 The account database upgrades itself at the first start. An older version refuses a newer database, so going back means restoring the backup. The search index rebuilds itself.
 
-Rebuild now and then even without a new version, to pick up fixes to Git and the system: `docker compose build --pull --no-cache`, then `docker compose up -d`.
+If you build it yourself, rebuild now and then even without a new version, to pick up fixes to Git and the system: `docker compose build --pull --no-cache`, then `docker compose up -d`.
 
 ## When something is wrong
 
