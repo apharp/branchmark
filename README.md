@@ -11,7 +11,7 @@ You need Docker with Compose. You do not need Git: it is in the image.
 **1. Get the files.** This makes a `branchmark` folder with everything the server needs.
 
 ```bash
-mkdir -p branchmark && cd branchmark && mkdir -p vault state notes backup && curl -fsSLo compose.yaml https://raw.githubusercontent.com/apharp/branchmark/v2.3.1/compose.yaml && curl -fsSLo .env https://raw.githubusercontent.com/apharp/branchmark/v2.3.1/.env.example
+mkdir -p branchmark && cd branchmark && mkdir -p vault state notes backup && curl -fsSLo compose.yaml https://raw.githubusercontent.com/apharp/branchmark/v2.3.2/compose.yaml && curl -fsSLo .env https://raw.githubusercontent.com/apharp/branchmark/v2.3.2/.env.example
 ```
 
 **2. Edit `.env`.** Set these and leave the rest:
@@ -20,7 +20,7 @@ mkdir -p branchmark && cd branchmark && mkdir -p vault state notes backup && cur
 | --- | --- |
 | `BASE_URL` | The address you will open in the browser, such as `https://notes.example.com`. To try it on this computer only, `http://localhost:8080`. Any other address must be HTTPS, through [a proxy such as Caddy](docs/running.md#https-with-caddy). |
 | `APP_UID`, `APP_GID` | The numbers that `id -u` and `id -g` print, so that Branchmark can write to the folders you just made. |
-| `VERSION` | `2.3.1`, to stay on that version until you choose to upgrade. Empty means the newest. |
+| `VERSION` | `2.3.2`, to stay on that version until you choose to upgrade. Empty means the newest. |
 
 **3. Start it.**
 
