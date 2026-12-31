@@ -4,16 +4,71 @@ A self-hosted Markdown workspace. Notes stay ordinary files in ordinary folders,
 
 **Status:** version 2.1. It has browsing, live preview editing, links between notes that work like Obsidian's, Mermaid diagrams, pictures and attachments, search, trash, history, a list of recent changes with undo, several users, shared vaults, sign-in through an OpenID Connect provider, copies to a private Git repository, backup and restore. AI clients can read and make small edits through MCP.
 
-## Run
+## Quick start
 
-You need Docker and an HTTPS address. To try it on one computer, use `BASE_URL=http://localhost:8080`.
+You need Docker with Compose. You do not need Git: it is in the image.
 
-1. Copy `.env.example` to `.env` and fill it in. Create the vault, state, notes and backup folders, owned by the user you named.
-2. Start it with `docker compose up -d`. Add `--build` to build it from the source instead of downloading the image.
-3. Open the address in a browser and create your account. Unless the address is on localhost, it asks for the setup code that `docker compose logs branchmark` shows.
-4. Start an empty vault, or open a folder of notes from the notes folder. The app shows what is in it first, and works on a copy unless you say otherwise.
+**1. Get the files.** This makes a `branchmark` folder with everything the server needs.
 
-[docs/running.md](docs/running.md) covers the HTTPS proxy, AI apps, users and sharing, single sign-on, Git copies, backup and restore, upgrades, recovery and known limits.
+```bash
+mkdir -p branchmark && cd branchmark && mkdir -p vault state notes backup && curl -fsSLo compose.yaml https://raw.githubusercontent.com/apharp/branchmark/v2.1.0/compose.yaml && curl -fsSLo .env https://raw.githubusercontent.com/apharp/branchmark/v2.1.0/.env.example
+```
+
+**2. Edit `.env`.** Set these and leave the rest:
+
+| Setting | Value |
+| --- | --- |
+| `BASE_URL` | The address you will open in the browser, such as `https://notes.example.com`. To try it on this computer only, `http://localhost:8080`. Any other address must be HTTPS, through [a proxy such as Caddy](docs/running.md#https-with-caddy). |
+| `APP_UID`, `APP_GID` | The numbers that `id -u` and `id -g` print, so that Branchmark can write to the folders you just made. |
+| `VERSION` | `2.1.0`, to stay on that version until you choose to upgrade. Empty means the newest. |
+
+**3. Start it.**
+
+```bash
+docker compose up -d
+```
+
+**4. Open the address** and create your account. Unless the address is on localhost, it asks for a setup code, which is in `docker compose logs branchmark`.
+
+**5. Choose your notes.** Start with an empty vault, or open notes you already have, as described next.
+
+## Use notes you already have
+
+Put each existing vault or folder of notes in its own folder inside `notes`:
+
+```
+branchmark/
+  notes/      your existing notes go here
+    Personal/
+    Work/
+  vault/      Branchmark's own vaults. Do not put notes here yourself
+  state/      accounts, API tokens and search
+  backup/     backups you make
+```
+
+If your notes are already in one place on the server, you can set `NOTES_DIR` in `.env` to the folder that holds them instead of moving them, then run `docker compose up -d` again.
+
+In the app, choose **Open notes I already have** and pick the folder. Only administrators can do this, and the first account is one. For another one later, use **Add a vault**. Nothing in the folder changes until you have seen what is in it and picked one of these:
+
+| | Work on a copy (safest) | Use the folder itself |
+| --- | --- | --- |
+| Where edits go | A copy in `vault`. Your folder stays as it is, and the two are not kept in step. | Your real files. Other apps, such as Obsidian, can keep using them. |
+| The folder has no Git repository | Branchmark makes one in the copy. | Branchmark adds one, as a hidden `.git` folder. |
+| The folder is a Git repository | The copy starts a new history. The old one stays with the original. | Branchmark keeps the history and adds its commits to the branch that is checked out. |
+
+### Do I need to set up Git first?
+
+No. If the folder has no Git repository, Branchmark makes one when it opens the folder, and records the notes as they are then.
+
+If the folder already is a Git repository and you want to use it as it is, it needs at least one commit and no uncommitted changes to files Git already tracks. It must also be the top folder of the repository, not a folder inside it. Some repository settings, such as credential helpers and Git LFS, are refused because they can run programs. The app names what is in the way, and you can still work on a copy.
+
+Branchmark sends nothing to a Git server unless you [set up a copy in a private repository](docs/running.md#a-copy-in-a-private-git-repository).
+
+## Documentation
+
+- [Connect AI apps](docs/ai-apps.md): API tokens, Claude Code, Claude, Codex and the OpenAI API, and why ChatGPT cannot connect yet
+- [Running Branchmark](docs/running.md): HTTPS, users and sharing, single sign-on, Git copies, backup and restore, upgrades, recovery and known limits
+- [Requirements](docs/architecture-v0.3.md) and [decisions](docs/decisions.md): how it was designed
 
 ## Develop
 
@@ -48,6 +103,7 @@ Tests create temporary vaults and never touch your notes.
 | `tests/browser/` | Tests of the built app in a real browser |
 | `tests/release/` | Tests of the production image, and the speed check |
 | `src/server/main.ts`, `admin.ts`, `backup.ts` | Starting the server, managing users, backup and restore |
+| `docs/ai-apps.md` | Connecting AI apps |
 | `docs/running.md` | Setup, backup, upgrade, recovery and limits |
 | `docs/architecture-v0.3.md` | Original requirements |
 | `docs/decisions.md` | What changed since, and test results |
