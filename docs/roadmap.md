@@ -1,6 +1,16 @@
 # Roadmap
 
-Ideas for the next version. Nothing here is built, promised or scheduled, and the details are still to be decided.
+Ideas for the next version. Nothing here is built, promised or scheduled, and the details are still to be decided. Sizes are rough guesses.
+
+| Idea | Size |
+| --- | --- |
+| [Encrypted vaults](#1-encrypted-vaults) | Large |
+| [Allow outside edits, per vault](#2-allow-outside-edits-per-vault) | Small |
+| [OAuth for AI apps (MCP)](#3-oauth-for-ai-apps-mcp) | Large |
+| [File and folder tools for AI apps (MCP)](#4-file-and-folder-tools-for-ai-apps-mcp) | Medium |
+| [Nightly backups](#5-nightly-backups) | Small to medium |
+| [Templates and a daily note](#6-templates-and-a-daily-note) | Small |
+| [Browse by tag](#7-browse-by-tag) | Medium |
 
 ## 1. Encrypted vaults
 
@@ -33,3 +43,45 @@ To decide:
 - **Who runs the sign-in:** Branchmark itself, or a provider such as Pocket ID.
 - **What a person approves:** which vault the app may open, and whether it may edit, as with API tokens now.
 - **Tokens:** they should keep working for apps that use them.
+
+## 4. File and folder tools for AI apps (MCP)
+
+Let AI apps do more of what the web app already does. Today they can [list, search, read, create and edit notes](ai-apps.md#what-an-app-can-do).
+
+- **Create a folder.**
+- **Rename or move** a note or folder, and update the links to it in other notes.
+- **Delete** a note or folder, only to the trash, so that it can be restored. AI apps would not be able to empty the trash.
+
+Tokens for reading only would still not change anything. Attachments are left for later.
+
+To decide:
+
+- **Large changes:** whether moving or deleting a folder with many notes needs a limit or an extra check first.
+- **Existing editing tokens:** whether they get the new tools, or a person has to allow moving and deleting separately.
+
+## 5. Nightly backups
+
+Let Branchmark make its own backups on a schedule. Today [the backup command](running.md#back-up) has to be run by hand or by another scheduler.
+
+To decide:
+
+- **Settings:** when it runs, how many backups to keep, and whether it is on by default.
+- **Failures:** how an administrator hears that a backup failed or did not run.
+
+## 6. Templates and a daily note
+
+Start a new note from a template, and open or create today's note in one step.
+
+To decide:
+
+- **Where they live:** which folder holds the templates, which holds the daily notes, and how daily notes are named. Matching Obsidian's choices would let both use the same ones.
+- **What a template can fill in:** such as the date and the note's title.
+
+## 7. Browse by tag
+
+List the tags in a vault, and show the notes that have one. Today search finds tags, but there is no list of them.
+
+To decide:
+
+- **Nested tags:** whether `#project/house` also appears under `#project`, as in Obsidian.
+- **Renaming a tag:** whether Branchmark can change it in every note at once, or that comes later.
