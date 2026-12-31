@@ -4,7 +4,7 @@ import { basename, dirname, join } from "node:path";
 import { VaultError } from "../errors.ts";
 import { Git, blobId, type GitFile } from "../git/git.ts";
 import { compare, history, readVersion, type Version } from "./history.ts";
-import { MANY, OutsideScanner, SETTLE_MS, changeKey, visible, type HeldChange, type OutsideChange } from "./outside.ts";
+import { MANY, OutsideScanner, SETTLE_MS, changeKey, keyPaths, visible, type HeldChange, type OutsideChange } from "./outside.ts";
 import { isHidden, isNote, locate, type Kind } from "./paths.ts";
 import { Trash, type TrashItem } from "./trash.ts";
 import { flush, sameTree, snapshot, treeRevision, type Snapshot } from "./tree.ts";
@@ -37,9 +37,28 @@ export const STEPS = ["objects", "journal", "temp", "swap", "ref", "index"] as c
 export const ITEM_STEPS = ["objects", "journal", "temp", "link", "swap", "ref", "index", "kept"] as const;
 export type Step = (typeof STEPS)[number] | (typeof ITEM_STEPS)[number];
 
+/** Notes larger than this are listed, moved and kept in history, but not opened, edited or searched inside. */
+export const MAX_NOTE_BYTES = 2 * 1024 * 1024;
+
+/** Something changed in the vault. Never carries note content. */
+export interface VaultEvent {
+  /** "outside" means another program's changes appeared, changed or went away, before being recorded. */
+  operation: "save" | "move" | "trash" | "restore" | "record" | "folder" | "outside";
+  /** Where the item was. Null when it is new, and for "record" and "outside". */
+  from: string | null;
+  /** Where the item is now. Null when it was deleted, and for "record" and "outside". */
+  to: string | null;
+  /** The files affected by "record" and "outside". */
+  paths: string[];
+  /** The new revision of a saved note. */
+  revision: string | null;
+  /** Null when the actor is not known, such as after finishing an interrupted change. */
+  actor: { kind: Actor["kind"]; name: string } | null;
+}
+
 interface SaveEntry {
   id: string; path: string; branch: string; parent: string; commit: string; blob: string;
-  oldRevision: string | null; newRevision: string; temp: string;
+  oldRevision: string | null; newRevision: string; temp: string; actor?: VaultEvent["actor"];
 }
 /** A move, trash or restore: one rename on disk plus at most one commit. A record only commits what is already on disk. */
 interface ItemEntry {
@@ -52,6 +71,7 @@ interface ItemEntry {
   trash: string | null;
   /** Tracked paths whose Git index lines change. */
   paths: string[];
+  actor?: VaultEvent["actor"];
 }
 type JournalEntry = SaveEntry | ItemEntry;
 type Change = { path: string; mode: string; blob: string } | { path: string; blob: null };
@@ -64,6 +84,8 @@ const readOrNull = (file: string) =>
 
 const parentOf = (path: string) => (path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "");
 const sibling = (path: string, name: string) => (parentOf(path) ? `${parentOf(path)}/${name}` : name);
+const tooLarge = () => new VaultError("LIMIT_EXCEEDED", `Notes over ${MAX_NOTE_BYTES / 1024 / 1024} MB cannot be opened or edited here.`);
+const who = ({ kind, name }: Actor) => ({ kind, name });
 const alreadyThere = () => new VaultError("ALREADY_EXISTS", "Something with that name already exists there.");
 
 async function writeDurably(file: string, data: Uint8Array | string, mode = 0o644) {
@@ -87,6 +109,7 @@ export class Vault {
   #firstSeen = new Map<string, number>();
   #tail: Promise<unknown> = Promise.resolve();
   #onStep: (step: Step) => void | Promise<void>;
+  #listeners = new Set<(event: VaultEvent) => void>();
 
   private constructor(root: string, state: string, onStep: (step: Step) => void | Promise<void>) {
     this.root = root;
@@ -110,8 +133,24 @@ export class Vault {
     return vault;
   }
 
+  /** Calls back after every change, until the returned function is called. */
+  subscribe(listener: (event: VaultEvent) => void) {
+    this.#listeners.add(listener);
+    return () => { this.#listeners.delete(listener); };
+  }
+
+  #emit(event: Partial<VaultEvent> & Pick<VaultEvent, "operation">) {
+    for (const listener of this.#listeners) {
+      try { listener({ from: null, to: null, paths: [], revision: null, actor: null, ...event }); } catch { /* must never interrupt a save */ }
+    }
+  }
+
+  /** Resolves once the changes requested so far are done. */
+  async idle() { await this.#tail; }
+
   async read(path: string) {
     const { file, exists } = await locate(this.root, path, "note");
+    if (exists && (await stat(file)).size > MAX_NOTE_BYTES) throw tooLarge();
     const bytes = exists ? await readOrNull(file) : null;
     if (!bytes) throw new VaultError("NOT_FOUND", "There is no note at that path.");
     return { bytes, revision: revisionOf(bytes) };
@@ -194,12 +233,16 @@ export class Vault {
         await rm(temp, { force: true });
       }
       await flush(dirname(file));
+      this.#emit({ operation: "outside", paths: [path] });
     });
   }
 
   async #sortOutside(commit: string, now: number) {
     const { changes, unsupported } = await this.#scanner.scan(commit);
-    this.#firstSeen = new Map(changes.map((c) => [changeKey(c), this.#firstSeen.get(changeKey(c)) ?? now]));
+    const before = this.#firstSeen;
+    this.#firstSeen = new Map(changes.map((c) => [changeKey(c), before.get(changeKey(c)) ?? now]));
+    const news = [...new Set([...before.keys(), ...this.#firstSeen.keys()])].filter((key) => before.has(key) !== this.#firstSeen.has(key));
+    if (news.length) this.#emit({ operation: "outside", paths: [...new Set(news.flatMap(keyPaths))] });
     const hold = (list: OutsideChange[], reason: HeldChange["reason"]) => list.map((c): HeldChange => ({ ...c, reason }));
     const kept = changes.filter((c) => c.change !== "deleted");
     const shown = kept.filter((c) => visible(c.path) && (c.from === null || visible(c.from)));
@@ -227,14 +270,15 @@ export class Vault {
     const summary = list.length > 1 ? `${list.length} changes` : `${only!.change} ${only!.from === null ? "" : `${only!.from} to `}${only!.path}`;
     const commit = await this.#buildCommit(parent, changes, actor, requestId, { operation: "record", summary });
     await this.#onStep("objects");
-    const entry: ItemEntry = { id: randomUUID(), action: "record", kind: "note", branch, parent, commit, from: "", to: "", inode: null, trash: null, paths: changes.map((c) => c.path) };
+    const entry: ItemEntry = { id: randomUUID(), action: "record", kind: "note", branch, parent, commit, from: "", to: "", inode: null, trash: null, paths: changes.map((c) => c.path), actor: who(actor) };
     await this.#writeJournal(entry);
     await this.#onStep("journal");
     await this.#finish(entry);
     return commit;
   }
 
-  save(request: SaveRequest): Promise<SaveResult> {
+  async save(request: SaveRequest): Promise<SaveResult> {
+    if (request.bytes.length > MAX_NOTE_BYTES) throw tooLarge();
     return this.#exclusive(() => this.#save(request, request.expected === null ? "create" : "edit"));
   }
 
@@ -254,6 +298,7 @@ export class Vault {
         await flush(join(this.root, dir));
         if (!dir) break;
       }
+      this.#emit({ operation: "folder", to: path });
     });
   }
 
@@ -268,7 +313,7 @@ export class Vault {
         { operation: "move", summary: `${path} to ${to}`, trailers: { From: path, To: to } }) : null;
       await this.#onStep("objects");
       await this.#run({ id: randomUUID(), action: "move", kind, branch: head.branch, parent: head.parent, commit, from: path, to, inode, trash: null,
-        paths: [...files, ...moved].map((f) => f.path) });
+        paths: [...files, ...moved].map((f) => f.path), actor: who(actor) });
       return { path: to, commit };
     });
   }
@@ -288,7 +333,7 @@ export class Vault {
       }
       await this.#onStep("objects");
       await this.#run({ id, action: "trash", kind, branch, parent, commit, from: path, to: sibling(path, `.branchmark-${id}.tmp`), inode, trash: id,
-        paths: files.map((f) => f.path) });
+        paths: files.map((f) => f.path), actor: who(actor) });
       return { path, commit, id };
     });
   }
@@ -306,7 +351,7 @@ export class Vault {
       await this.#onStep("objects");
       const id = randomUUID();
       await this.#run({ id, action: "restore", kind, branch, parent, commit, from: sibling(path, `.branchmark-${id}.tmp`), to: path, inode: null, trash,
-        paths: files.map((f) => f.path) }, item);
+        paths: files.map((f) => f.path), actor: who(actor) }, item);
       return { path, commit };
     });
   }
@@ -466,7 +511,7 @@ export class Vault {
 
     const id = randomUUID();
     const entry: SaveEntry = {
-      id, path, branch, parent, commit, blob, oldRevision, newRevision, temp: `.branchmark-${id}.tmp`,
+      id, path, branch, parent, commit, blob, oldRevision, newRevision, temp: `.branchmark-${id}.tmp`, actor: who(actor),
     };
     await mkdir(dirname(file), { recursive: true });
     await this.#writeJournal(entry);
@@ -530,9 +575,9 @@ export class Vault {
       const lines = [`Actor: ${clean(actor.kind)}/${clean(actor.name)}`, ...(actor.userId ? [`User: ${clean(actor.userId)}`] : []),
         `Request: ${clean(requestId)}`, `Operation: ${operation}`, ...Object.entries(trailers).map(([k, v]) => `${k}: ${JSON.stringify(v)}`)];
       const message = `${source}: ${operation} ${clean(summary)}\n\n${lines.map((l) => `Branchmark-${l}\n`).join("")}`;
-      const who = { GIT_AUTHOR_NAME: clean(actor.name).replace(/[<>]/g, "") || "Branchmark", GIT_AUTHOR_EMAIL: `${actor.kind}@branchmark.invalid`,
+      const author = { GIT_AUTHOR_NAME: clean(actor.name).replace(/[<>]/g, "") || "Branchmark", GIT_AUTHOR_EMAIL: `${actor.kind}@branchmark.invalid`,
         GIT_COMMITTER_NAME: "Branchmark", GIT_COMMITTER_EMAIL: "app@branchmark.invalid" };
-      return await this.git.text(["commit-tree", tree, "-p", parent], { env: who, input: message });
+      return await this.git.text(["commit-tree", tree, "-p", parent], { env: author, input: message });
     } finally {
       await rm(index, { force: true });
     }
@@ -541,6 +586,10 @@ export class Vault {
   /** Moves the branch to the prepared commit, then tidies up. Safe to repeat. */
   async #finish(entry: JournalEntry) {
     if (entry.commit) await this.git.raw(["update-ref", "-m", "branchmark", entry.branch, entry.commit, entry.parent]);
+    const actor = entry.actor ?? null;
+    if (!("action" in entry)) this.#emit({ operation: "save", from: entry.oldRevision && entry.path, to: entry.path, revision: entry.newRevision, actor });
+    else if (entry.action === "record") this.#emit({ operation: "record", paths: entry.paths, actor });
+    else this.#emit({ operation: entry.action, from: entry.action === "restore" ? null : entry.from, to: entry.action === "trash" ? null : entry.to, actor });
     await this.#onStep("ref");
     await this.#close(entry);
   }

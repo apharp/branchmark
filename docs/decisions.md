@@ -36,12 +36,34 @@ Interface mock-up: https://claude.ai/artifact/NgLF3NMiLR2pnqGkdcLp1E
 
 ## How outside changes work
 
-- `Vaults.watch()` checks every open vault every 5 seconds. The app must start it; nothing does yet.
+- `Vaults.watch()` checks every open vault every 5 seconds. The server opens every vault and starts it.
 - A scan compares names and content with the last commit. Changed or added notes and changed tracked files are recorded without touching the files. Ignored files, new files that are not notes, and other repositories inside the vault are left alone.
 - The same content under a new name is recorded as a rename. If several notes match, it is not guessed: the new notes are recorded and the missing ones wait as deletions.
 - Deletions, batches over 20, and changes to hidden tracked files wait for `acceptOutside()`, which records exactly what was reviewed. `undoOutsideDeletion()` puts a deleted file back. A tracked file replaced by a link can only be fixed on disk.
 - Nothing is recorded while another Git tool is partway through a merge, rebase or similar.
 - A changed note still refuses saves (`REPO_DIRTY`) until its outside change is recorded.
+
+## How the server works
+
+- One process serves sign-in, the web API and MCP. It runs the TypeScript in `src/server` directly. It refuses to start with missing or unsafe settings, or when another server uses the same state folder.
+- `src/server/http/session.ts` is the only file that knows how people sign in. A session lasts 30 days, or until sign-out, a password change or the user being disabled. *Proposed; Andy has not confirmed the length.*
+- Changes need an `Origin` header that matches `BASE_URL`, so other sites cannot use someone's session. Every request must also name a known host.
+- API tokens work only at `/mcp`, and sessions only at `/api`. A read-only token is not offered the two writing tools, and `Vaults.open()` would refuse it anyway.
+- `edit_note` takes one flat set of fields, because several AI services refuse tools that offer a choice between shapes. Its section operations are checked afterwards: content that would alter another heading, such as an unclosed code block, is refused.
+- A heading path may leave out the headings above it when only one section fits. A full path from the outermost heading always wins.
+- Notes over 2 MB are listed, moved and kept in history, but not opened, edited or searched inside.
+- The search index is `search.sqlite` in each vault's state folder. It holds note text, can be deleted at any time, and is compared with the disk at least every 30 seconds while someone searches.
+- Live change notices carry paths and revisions, never content. A browser must reload what it shows after connecting, because earlier notices are not replayed.
+- Not built yet: attachments, adopting an existing folder or repository as a vault, and scheduled packing of Git files.
+
+## Results from the server milestone
+
+| Question | Result |
+| --- | --- |
+| Can an AI change one line of a 5,000-word note? | Yes, with a real MCP client. One line changed, in one commit, with every other byte the same. |
+| How fast is search? | On Andy's Mac with 10,000 short notes: 0.4 s for the first index, under 10 ms for a search, about 50 ms after a folder move. |
+| Does it run in Docker? | Yes, as an ordinary user with a read-only system. Notes, users and search survive a restart. |
+| Untested | HTTPS through Andy's own proxy, and AI apps other than the MCP test clients. |
 
 ## Results from the first milestone
 

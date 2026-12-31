@@ -12,8 +12,8 @@ export interface TokenInfo { id: string; name: string; vaultId: string; access: 
 /** What one API token allows right now. */
 export interface Grant { tokenId: string; tokenName: string; userId: string; vaultId: string; access: Access }
 
-const SCHEMA_VERSION = 1;
-const SCHEMA = `
+/** Each step upgrades the database by one version. Never change a released step; add another. */
+const STEPS = [`
   CREATE TABLE users (
     id TEXT PRIMARY KEY, username TEXT NOT NULL UNIQUE, password TEXT NOT NULL,
     disabled INTEGER NOT NULL DEFAULT 0 CHECK (disabled IN (0, 1))
@@ -31,8 +31,13 @@ const SCHEMA = `
     user_id TEXT NOT NULL REFERENCES users(id), vault_id TEXT NOT NULL REFERENCES vaults(id),
     access TEXT NOT NULL CHECK (access IN ('read', 'edit'))
   ) STRICT;
-  PRAGMA user_version = ${SCHEMA_VERSION};
-`;
+`, `
+  CREATE TABLE sessions (
+    hash TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id), expires INTEGER NOT NULL
+  ) STRICT;
+`];
+/** How long a browser stays signed in. */
+export const SESSION_MS = 30 * 24 * 60 * 60 * 1000;
 
 const digest = (token: string) => createHash("sha256").update(token).digest("hex");
 const lower = (a: Access, b: Access): Access => (a === "edit" && b === "edit" ? "edit" : "read");
@@ -54,13 +59,17 @@ export class Accounts {
     mkdirSync(state, { recursive: true, mode: 0o700 });
     const file = join(state, "app.sqlite");
     closeSync(openSync(file, "a", 0o600)); // SQLite would create it readable by others
-    this.#db = new DatabaseSync(file, { enableForeignKeyConstraints: true });
+    this.#db = new DatabaseSync(file, { enableForeignKeyConstraints: true, timeout: 5_000 }); // the admin command may be writing
     const { user_version: version } = this.#db.prepare("PRAGMA user_version").get() as { user_version: number };
-    if (version === 0) this.#transaction(() => this.#db.exec(SCHEMA));
-    else if (version !== SCHEMA_VERSION) {
+    if (version > STEPS.length) {
       this.#db.close();
-      throw new Error("The account database was made by a different version of Branchmark.");
+      throw new Error("The account database was made by a newer version of Branchmark.");
     }
+    if (version < STEPS.length) this.#transaction(() => {
+      const { user_version: now } = this.#db.prepare("PRAGMA user_version").get() as { user_version: number }; // another process may have upgraded it
+      for (const step of STEPS.slice(now)) this.#db.exec(step);
+      this.#db.exec(`PRAGMA user_version = ${STEPS.length}`);
+    });
   }
 
   close() { this.#db.close(); }
@@ -76,14 +85,45 @@ export class Accounts {
     return { id, username: name, disabled: false };
   }
 
-  async setPassword(userId: string, password: string) {
-    const hash = await hashPassword(password);
-    this.#changedOne(this.#db.prepare("UPDATE users SET password = ? WHERE id = ?").run(hash, userId), "user");
+  users(): User[] {
+    return (this.#db.prepare("SELECT id, username, disabled FROM users ORDER BY username").all() as { id: string; username: string; disabled: number }[])
+      .map((u) => ({ id: u.id, username: u.username, disabled: u.disabled === 1 }));
   }
 
-  /** A disabled user cannot sign in, and their API tokens stop working until they are enabled again. */
+  /** Also signs the user out everywhere. API tokens keep working. */
+  async setPassword(userId: string, password: string) {
+    const hash = await hashPassword(password);
+    this.#transaction(() => {
+      this.#changedOne(this.#db.prepare("UPDATE users SET password = ? WHERE id = ?").run(hash, userId), "user");
+      this.#db.prepare("DELETE FROM sessions WHERE user_id = ?").run(userId);
+    });
+  }
+
+  /** A disabled user is signed out and cannot sign in, and their API tokens stop working until they are enabled again. */
   setDisabled(userId: string, disabled: boolean) {
-    this.#changedOne(this.#db.prepare("UPDATE users SET disabled = ? WHERE id = ?").run(disabled ? 1 : 0, userId), "user");
+    this.#transaction(() => {
+      this.#changedOne(this.#db.prepare("UPDATE users SET disabled = ? WHERE id = ?").run(disabled ? 1 : 0, userId), "user");
+      if (disabled) this.#db.prepare("DELETE FROM sessions WHERE user_id = ?").run(userId);
+    });
+  }
+
+  /** Checks a password and signs in. Returns the secret for the browser's cookie; only its hash is stored. */
+  async signIn(username: string, password: string, now = Date.now()): Promise<{ user: User; session: string } | null> {
+    const user = await this.checkPassword(username, password);
+    if (!user) return null;
+    const session = randomBytes(32).toString("base64url");
+    this.#db.prepare("DELETE FROM sessions WHERE expires <= ?").run(now);
+    this.#db.prepare("INSERT INTO sessions (hash, user_id, expires) VALUES (?, ?, ?)").run(digest(session), user.id, now + SESSION_MS);
+    return { user, session };
+  }
+
+  signOut(session: string) { this.#db.prepare("DELETE FROM sessions WHERE hash = ?").run(digest(session)); }
+
+  sessionUser(session: string, now = Date.now()): User | null {
+    const row = this.#db.prepare(`
+      SELECT u.id, u.username FROM sessions s JOIN users u ON u.id = s.user_id
+      WHERE s.hash = ? AND s.expires > ? AND u.disabled = 0`).get(digest(session), now) as { id: string; username: string } | undefined;
+    return row ? { ...row, disabled: false } : null;
   }
 
   /** Null for an unknown user, a wrong password or a disabled user, without saying which. */
@@ -102,6 +142,11 @@ export class Accounts {
       this.#db.prepare("INSERT INTO vaults (id, name, folder, owner_id) VALUES (?, ?, ?, ?)").run(id, name, folder, ownerId);
       this.#db.prepare("INSERT INTO members (vault_id, user_id, access) VALUES (?, ?, 'edit')").run(id, ownerId);
     });
+  }
+
+  /** For server upkeep only. Requests use vaultsFor(). */
+  allVaults(): { id: string; folder: string }[] {
+    return this.#db.prepare("SELECT id, folder FROM vaults ORDER BY id").all() as { id: string; folder: string }[];
   }
 
   /** The vaults an active user can open. Every access check goes through this query. */

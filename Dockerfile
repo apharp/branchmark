@@ -1,0 +1,20 @@
+# The server runs its TypeScript directly, so there is no build step yet.
+FROM node:26.15.1-trixie-slim AS packages
+WORKDIR /app
+COPY package.json package-lock.json ./
+RUN npm ci --omit=dev --ignore-scripts
+
+FROM node:26.15.1-trixie-slim
+RUN apt-get update && apt-get install -y --no-install-recommends git && rm -rf /var/lib/apt/lists/* \
+  && mkdir /vault /state && chown node:node /vault /state
+WORKDIR /app
+COPY --from=packages /app/node_modules ./node_modules
+# Files may be private to their owner on the host, but any user can run the container.
+COPY --chmod=755 package.json ./
+COPY --chmod=755 src/server ./src/server
+ENV NODE_ENV=production VAULT_ROOT=/vault STATE_ROOT=/state HOST=0.0.0.0 PORT=8080
+USER node
+EXPOSE 8080
+HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --start-interval=1s \
+  CMD ["node", "-e", "fetch(`http://127.0.0.1:${process.env.PORT}/readyz`).then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
+CMD ["node", "src/server/main.ts"]

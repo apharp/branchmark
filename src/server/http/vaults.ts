@@ -1,0 +1,151 @@
+import type { FastifyInstance, FastifyRequest } from "fastify";
+import { z } from "zod";
+import type { Accounts } from "../auth/accounts.ts";
+import { applyChangeSet, type ChangeSetJson } from "../edits/changeset.ts";
+import { editNote, readText } from "../notes.ts";
+import type { Vaults } from "../vault/vaults.ts";
+import type { VaultEvent } from "../vault/vault.ts";
+import { input } from "./input.ts";
+import { userOf } from "./session.ts";
+
+const path = z.string().max(4096);
+const id = z.uuid();
+const kind = z.enum(["note", "folder"]);
+const access = z.enum(["read", "edit"]);
+const revision = z.string().max(100);
+const version = z.strictObject({ commit: z.string().max(64), path });
+const count = (max: number, standard: number) => z.coerce.number().int().min(1).max(max).default(standard);
+const changes = z.array(z.union([z.number().int().min(0), z.tuple([z.number().int().min(0)], z.string())])).max(100_000);
+const outsideChange = z.strictObject({ change: z.enum(["added", "edited", "deleted", "renamed"]), path, from: path.nullable(), blob: z.string().max(64).nullable() });
+
+const HEARTBEAT_MS = 25_000;
+/** A browser this far behind is disconnected. It checks everything again when it reconnects. */
+const MAX_BEHIND = 1024 * 1024;
+
+/** The web app's API. Every vault route names its vault, and access is checked again on each request. */
+export function registerVaultRoutes(api: FastifyInstance, accounts: Accounts, vaults: Vaults) {
+  const vaultId = (request: FastifyRequest) => input(z.object({ vault: id }), request.params).vault;
+  const caller = (request: FastifyRequest) => ({ userId: userOf(request).id });
+  const actor = (request: FastifyRequest) => ({ kind: "web", name: userOf(request).username, userId: userOf(request).id }) as const;
+  const reader = (request: FastifyRequest) => vaults.open(caller(request), vaultId(request), "read");
+  const writer = (request: FastifyRequest) => vaults.open(caller(request), vaultId(request), "edit");
+
+  api.get("/vaults", async (request) => ({ vaults: accounts.vaultsFor(userOf(request).id).map(({ id, name, access }) => ({ id, name, access })) }));
+  api.post("/vaults", async (request, reply) => {
+    const { name } = input(z.strictObject({ name: z.string().max(400) }), request.body);
+    const made = await vaults.create(userOf(request).id, name);
+    return reply.code(201).send({ id: made.id, name: made.name, access: made.access });
+  });
+
+  api.get("/tokens", async (request) => ({ tokens: accounts.tokensFor(userOf(request).id) }));
+  api.post("/tokens", async (request, reply) => {
+    const body = input(z.strictObject({ vaultId: id, name: z.string().max(400), access: access.default("read") }), request.body);
+    return reply.code(201).send(accounts.createToken(userOf(request).id, body.vaultId, body.name, body.access));
+  });
+  api.delete("/tokens/:id", async (request, reply) => {
+    accounts.revokeToken(userOf(request).id, input(z.object({ id }), request.params).id);
+    return reply.code(204).send();
+  });
+
+  api.register(async (vault) => {
+    vault.get("/tree", async (request) => (await reader(request)).list(input(z.strictObject({ path: path.default("") }), request.query).path));
+
+    vault.get("/notes", async (request) => {
+      const query = input(z.strictObject({ path }), request.query);
+      const { revision, text } = await readText(await reader(request), query.path);
+      return { path: query.path, revision, content: text };
+    });
+    vault.post("/notes", async (request, reply) => {
+      const body = input(z.strictObject({ path, content: z.string().default("") }), request.body);
+      const saved = await (await writer(request)).save({ path: body.path, expected: null, bytes: new TextEncoder().encode(body.content), actor: actor(request) });
+      return reply.code(201).send({ path: body.path, revision: saved.revision, commit: saved.commit });
+    });
+    /** An editor save: CodeMirror's changes since the expected revision, not the whole note. */
+    vault.patch("/notes", async (request) => {
+      const body = input(z.strictObject({ path, expected: revision, changes }), request.body);
+      const { changed, revision: now, commit } = await editNote(await writer(request), { path: body.path, expected: body.expected, actor: actor(request) },
+        (original) => ({ bytes: applyChangeSet(original, body.changes as ChangeSetJson), diff: "" }));
+      return { path: body.path, changed, revision: now, commit };
+    });
+
+    vault.post("/folders", async (request, reply) => {
+      const body = input(z.strictObject({ path }), request.body);
+      await (await writer(request)).createFolder(body.path);
+      return reply.code(201).send({ path: body.path });
+    });
+    vault.get("/folders/inspect", async (request) => (await reader(request)).inspect(input(z.strictObject({ path }), request.query).path));
+
+    const item = { path, kind, expected: revision };
+    vault.post("/move", async (request) => (await writer(request)).move({ ...input(z.strictObject({ ...item, to: path }), request.body), actor: actor(request) }));
+    vault.post("/trash", async (request) => (await writer(request)).trash({ ...input(z.strictObject(item), request.body), actor: actor(request) }));
+    vault.get("/trash", async (request) => ({ items: await (await reader(request)).listTrash() }));
+    vault.post("/trash/restore", async (request) => (await writer(request)).restoreTrash({ ...input(z.strictObject({ id }), request.body), actor: actor(request) }));
+
+    vault.get("/search", async (request) => {
+      const query = input(z.strictObject({ q: z.string().max(500), folder: path.default(""), limit: count(50, 20), offset: z.coerce.number().int().min(0).max(100_000).default(0) }), request.query);
+      return vaults.search(caller(request), vaultId(request), { query: query.q, folder: query.folder, limit: query.limit, offset: query.offset });
+    });
+    vault.post("/search/rebuild", async (request, reply) => { await vaults.rebuildSearch(caller(request), vaultId(request)); return reply.code(204).send(); });
+
+    vault.get("/history", async (request) => {
+      const query = input(z.strictObject({ path, limit: count(500, 100) }), request.query);
+      return (await reader(request)).history(query.path, query.limit);
+    });
+    vault.get("/history/version", async (request) => {
+      const query = input(version, request.query);
+      const { text } = await readText({ read: async () => ({ bytes: await (await reader(request)).version(query), revision: "" }) }, query.path);
+      return { ...query, content: text };
+    });
+    /** Null stands for no note, and `current` for the note on disk. */
+    vault.post("/history/compare", async (request) => {
+      const body = input(z.strictObject({ older: version.nullable(), newer: z.union([version, z.strictObject({ current: path })]).nullable() }), request.body);
+      return (await reader(request)).compare(body.older, body.newer);
+    });
+    vault.post("/history/restore", async (request) => {
+      const body = input(z.strictObject({ path, expected: revision.nullable(), version }), request.body);
+      return (await writer(request)).restoreVersion({ ...body, actor: actor(request) });
+    });
+
+    vault.get("/outside", async (request) => (await writer(request)).listOutside());
+    vault.post("/outside/accept", async (request) =>
+      (await writer(request)).acceptOutside({ ...input(z.strictObject({ changes: z.array(outsideChange).min(1).max(100_000) }), request.body), actor: actor(request) }));
+    vault.post("/outside/undo", async (request, reply) => {
+      await (await writer(request)).undoOutsideDeletion(input(z.strictObject({ path }), request.body).path);
+      return reply.code(204).send();
+    });
+
+    registerEvents(vault, async (request, listener) => {
+      const [who, id, session] = [caller(request), vaultId(request), request.session!];
+      const stop = (await vaults.open(who, id, "read")).subscribe(listener);
+      return { stop, allowed: () => accounts.sessionUser(session) !== null && accounts.vaultsFor(who.userId).some((v) => v.id === id) };
+    });
+  }, { prefix: "/vaults/:vault" });
+}
+
+type Subscribe = (request: FastifyRequest, listener: (event: VaultEvent) => void) => Promise<{ stop: () => void; allowed: () => boolean }>;
+
+/** Live change notices as server-sent events. They carry paths and revisions, never note content. */
+function registerEvents(api: FastifyInstance, subscribe: Subscribe) {
+  const open = new Set<() => void>();
+  api.addHook("preClose", async () => { for (const end of open) end(); });
+  api.get("/events", async (request, reply) => {
+    let end = () => {};
+    let connected = false; // a browser loads the current state after connecting, so earlier events are not needed
+    const send = (text: string) => {
+      if (!connected) return;
+      if (!allowed() || reply.raw.writableLength > MAX_BEHIND) end();
+      else reply.raw.write(text);
+    };
+    const { stop, allowed } = await subscribe(request, (event) => send(`event: change\ndata: ${JSON.stringify(event)}\n\n`));
+    if (request.raw.destroyed) { stop(); return reply.hijack(); }
+    const timer = setInterval(() => send(": still here\n\n"), HEARTBEAT_MS);
+    end = () => { open.delete(end); clearInterval(timer); stop(); reply.raw.end(); };
+    open.add(end);
+    reply.raw.on("close", end);
+    reply.hijack();
+    const headers = Object.fromEntries(Object.entries(reply.getHeaders()).filter(([, v]) => v !== undefined)) as Record<string, string>;
+    reply.raw.writeHead(200, { ...headers, "Content-Type": "text/event-stream", "X-Accel-Buffering": "no" });
+    reply.raw.write(": connected\n\n");
+    connected = true;
+  });
+}

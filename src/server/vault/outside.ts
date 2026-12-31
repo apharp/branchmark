@@ -24,6 +24,8 @@ export const SETTLE_MS = 10_000;
 export const MANY = 20;
 
 export const changeKey = ({ change, path, from, blob }: OutsideChange) => JSON.stringify([change, path, from, blob]);
+/** The paths inside a changeKey(). */
+export const keyPaths = (key: string) => { const [, path, from] = JSON.parse(key) as [string, string, string | null]; return from === null ? [path] : [path, from]; };
 export const visible = (path: string) => !path.split("/").some(isHidden);
 
 interface Seen { stamp: string; blob: string }

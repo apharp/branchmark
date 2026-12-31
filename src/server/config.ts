@@ -1,0 +1,32 @@
+import { resolve, sep } from "node:path";
+
+export interface Config {
+  vaults: string; state: string; host: string; port: number;
+  /** Where browsers open the app, without a path. */
+  origin: string;
+  /** Host names the server answers to. */
+  hosts: string[];
+  /** Proxies whose forwarding headers are believed. */
+  trustedProxies: string[];
+}
+
+const LOOPBACK = ["localhost", "127.0.0.1", "[::1]"];
+
+/** Reads the settings, and refuses to start on anything missing or unsafe. */
+export function readConfig(env: Record<string, string | undefined>): Config {
+  const need = (name: string) => { const value = env[name]?.trim(); if (!value) throw new Error(`Set ${name}.`); return value; };
+  const list = (name: string) => (env[name] ?? "").split(",").map((s) => s.trim()).filter(Boolean);
+  const [vaults, state] = [resolve(need("VAULT_ROOT")), resolve(need("STATE_ROOT"))];
+  const inside = (a: string, b: string) => a === b || a.startsWith(b.endsWith(sep) ? b : b + sep);
+  if (inside(vaults, state) || inside(state, vaults)) throw new Error("VAULT_ROOT and STATE_ROOT must be separate folders.");
+  const base = need("BASE_URL");
+  const url = URL.canParse(base) ? new URL(base) : null;
+  if (!url || !["http:", "https:"].includes(url.protocol) || url.pathname !== "/" || url.search || url.hash || url.username || url.password)
+    throw new Error("BASE_URL must look like https://notes.example.com, with no path.");
+  if (url.protocol === "http:" && !LOOPBACK.includes(url.hostname))
+    throw new Error("BASE_URL must use https, except on localhost. Otherwise passwords and tokens cross the network unprotected.");
+  const port = Number(env.PORT?.trim() || 8080);
+  if (!Number.isInteger(port) || port < 0 || port > 65_535) throw new Error("PORT must be a port number.");
+  return { vaults, state, host: env.HOST?.trim() || "127.0.0.1", port, origin: url.origin,
+    hosts: [url.hostname, ...list("ALLOWED_HOSTS")], trustedProxies: list("TRUSTED_PROXIES") };
+}
