@@ -132,7 +132,7 @@ If you build it yourself, rebuild now and then even without a new version, to pi
 
 ## Limits
 
-- **Not tested:** Safari, Firefox, phones, screen readers, a real power cut, and AI apps other than Claude Code and the standard MCP clients. The Intel and AMD version was tested only in emulation.
+- **Not tested:** Safari, Firefox, phones, screen readers, a real power cut, and AI apps other than Claude Code and the standard MCP clients.
 - **AI apps that need a sign-in page** instead of a token, such as ChatGPT and the Claude apps, cannot connect.
 - **Other programs** may edit the same files. If one writes at the very moment Branchmark does, its change can be lost. The gap is a few milliseconds.
 - **Links:** a move or rename in Branchmark updates links in other notes. A move by another program does not, but Broken links in the vault menu lists what stopped working. Notes over 2 MB are not checked.
