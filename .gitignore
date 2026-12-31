@@ -2,6 +2,7 @@ node_modules/
 dist/
 /vault/
 /state/
+/notes/
 .env
 .DS_Store
 *.log

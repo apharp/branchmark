@@ -7,9 +7,12 @@
     "node": ">=26.15.1"
   },
   "scripts": {
-    "typecheck": "tsc --noEmit",
+    "build": "vite build",
+    "start": "node src/server/main.ts",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p src/web",
     "test": "vitest run",
-    "check": "npm run typecheck && npm test"
+    "test:browser": "playwright test",
+    "check": "npm run typecheck && npm test && npm run build && npm run test:browser"
   },
   "dependencies": {
     "@fastify/rate-limit": "11.3.1",
@@ -27,6 +30,7 @@
   "devDependencies": {
     "@codemirror/commands": "6.11.2",
     "@codemirror/lang-markdown": "6.5.3",
+    "@codemirror/lang-yaml": "6.1.4",
     "@codemirror/language": "6.13.1",
     "@codemirror/language-data": "6.5.2",
     "@codemirror/merge": "6.13.0",

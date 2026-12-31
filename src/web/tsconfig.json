@@ -1,0 +1,9 @@
+{
+  "compilerOptions": {
+    "target": "esnext", "module": "esnext", "moduleResolution": "bundler", "jsx": "react-jsx",
+    "lib": ["esnext", "dom", "dom.iterable"], "types": ["vite/client"],
+    "strict": true, "noUncheckedIndexedAccess": true, "noEmit": true,
+    "allowImportingTsExtensions": true, "erasableSyntaxOnly": true, "verbatimModuleSyntax": true, "skipLibCheck": true
+  },
+  "include": ["."]
+}

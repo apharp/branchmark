@@ -1,0 +1,289 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import type { Site, Theme } from "./app.tsx";
+import { ApiError, api, messageOf, query, signedOut, type Listing, type VaultEvent, type VaultInfo } from "./api.ts";
+import { ItemDialogs, type ItemDialog } from "./items.tsx";
+import { NotePage, type Mode } from "./note.tsx";
+import { Outside, Settings, TrashPage, type Held } from "./pages.tsx";
+import { ancestors, folderUrl, isInside, join, nameOf, navigate, noteUrl, parentOf, title, type Route } from "./paths.ts";
+import { Search } from "./search.tsx";
+import { NoteSession, draftKeys } from "./session.ts";
+import { Tree, type Item } from "./tree.tsx";
+import { Dialog, Icon, IconButton, Link, Menu, count, useMedia, useStored, type MenuAt } from "./ui.tsx";
+
+type VaultRoute = Extract<Route, { vault: string }>;
+
+export function Workspace({ site, vault, route: anyRoute }: { site: Site; vault: VaultInfo; route: Route }) {
+  const route = anyRoute as VaultRoute;
+  const canEdit = vault.access === "edit";
+  const phone = useMedia("(max-width: 759px)");
+  const [listings, setListings] = useState(new Map<string, Listing>());
+  const [open, setOpen] = useState<Set<string>>(() => { try { return new Set(JSON.parse(localStorage.getItem(`branchmark:open:${vault.id}`) ?? "[]") as string[]); } catch { return new Set(); } });
+  const [session, setSession] = useState<NoteSession | null>(null);
+  const [mode, setMode] = useStored<Mode>("mode", "read");
+  const [side, setSide] = useStored<"shown" | "hidden">("side", "shown");
+  const [drawer, setDrawer] = useState(false);
+  const [searching, setSearching] = useState(false);
+  const [menu, setMenu] = useState<MenuAt | null>(null);
+  const [dialog, setDialog] = useState<ItemDialog | null>(null);
+  const [leaving, setLeaving] = useState(0);
+  const [toast, setToast] = useState<{ text: string; action?: { label: string; go: () => void } } | null>(null);
+  const [held, setHeld] = useState<Held[]>([]);
+  const [missing, setMissing] = useState(false);
+  const [tick, setTick] = useState(0);
+  const toastTimer = useRef(0);
+
+  const say = useCallback((text: string, action?: { label: string; go: () => void }) => {
+    clearTimeout(toastTimer.current);
+    setToast({ text, action });
+    toastTimer.current = window.setTimeout(() => setToast(null), action ? 8_000 : 4_000);
+  }, []);
+
+  // What event handlers need to see as it is now.
+  const now = useRef({ route, session, open, listings });
+  now.current = { route, session: now.current.session, open, listings };
+
+  const load = useCallback(async (path: string) => {
+    try {
+      const found = await api<Listing>("GET", `/vaults/${vault.id}/tree${query({ path })}`);
+      setListings((all) => new Map(all).set(path, found));
+    } catch (error) {
+      if (error instanceof ApiError && ["NOT_FOUND", "PATH_INVALID"].includes(error.code)) {
+        setListings((all) => { const next = new Map(all); next.delete(path); return next; });
+        const at = now.current.route;
+        if (at.page === "folder" && at.path === path) setMissing(true);
+      }
+    }
+  }, [vault.id]);
+  const loadHeld = useCallback(() => {
+    if (canEdit) api<{ held: Held[] }>("GET", `/vaults/${vault.id}/outside`).then((r) => setHeld(r.held), () => {});
+  }, [vault.id, canEdit]);
+
+  /** Loads the folders that are on screen again. */
+  const reload = useCallback(() => {
+    const { route: at, open: all } = now.current;
+    const wanted = new Set(["", ...[...all].filter((p) => ancestors(p).every((a) => all.has(a)))]);
+    if (at.page === "folder") wanted.add(at.path);
+    for (const path of wanted) void load(path);
+  }, [load]);
+
+  const remember = useCallback((change: (open: Set<string>) => Set<string>) => setOpen((old) => {
+    const next = change(old);
+    localStorage.setItem(`branchmark:open:${vault.id}`, JSON.stringify([...next]));
+    return next;
+  }), [vault.id]);
+  const toggle = useCallback((path: string, on: boolean) => {
+    if (on) void load(path);
+    remember((old) => { const next = new Set(old); on ? next.add(path) : next.delete(path); return next; });
+  }, [load, remember]);
+
+  const closeSession = useCallback((old: NoteSession) => {
+    void old.close().then((saved) => { if (!saved && old.status !== "gone") say(`Your last edits to “${title(old.path)}” are not saved yet. They are kept in this browser. Open the note to finish.`); });
+  }, [say]);
+
+  // One session per open note. Opening another note saves and closes this one.
+  const path = "path" in route ? route.path : null;
+  useEffect(() => {
+    const old = now.current.session;
+    if (route.page === "note" && old?.path === route.path) return; // it moved, and the address followed
+    if (old) closeSession(old);
+    const next = route.page === "note" ? new NoteSession(vault.id, site.user.id, route.path) : null;
+    now.current.session = next;
+    setSession(next);
+    void next?.load();
+  }, [route.page, path]);
+  useEffect(() => () => { const old = now.current.session; now.current.session = null; if (old) closeSession(old); }, []);
+
+  // Show where we are in the tree.
+  useEffect(() => {
+    setMissing(false); setDrawer(false);
+    if (path === null) return;
+    const needed = [...ancestors(path), ...(route.page === "folder" && path ? [path] : [])];
+    for (const p of needed) if (!now.current.listings.has(p) || p === path) void load(p);
+    if (needed.some((p) => !now.current.open.has(p))) remember((old) => new Set([...old, ...needed]));
+  }, [route.page, path]);
+  useEffect(() => { document.title = path ? `${title(path)} · Branchmark` : "Branchmark"; }, [path]);
+
+  /** Keeps the open page on an item that moved. Safe to repeat. */
+  const follow = useCallback((from: string, to: string) => {
+    const { session: s, route: at } = now.current;
+    const moved = (p: string) => to + p.slice(from.length);
+    remember((old) => new Set([...old].map((p) => (isInside(p, from) ? moved(p) : p))));
+    if (s && isInside(s.path, from)) { s.moveTo(moved(s.path)); navigate(noteUrl(vault.id, s.path), { replace: true }); }
+    else if (at.page === "folder" && isInside(at.path, from)) navigate(folderUrl(vault.id, moved(at.path)), { replace: true });
+  }, [vault.id, remember]);
+
+  // Live changes. Everything on screen is checked after connecting, because earlier notices are not repeated.
+  useEffect(() => {
+    let source: EventSource | null = null;
+    let again = 0;
+    let soon = 0;
+    let stopped = false;
+    const refresh = () => { reload(); loadHeld(); setTick((t) => t + 1); };
+    const later = () => { clearTimeout(soon); soon = window.setTimeout(refresh, 150); };
+    const connect = () => {
+      source = new EventSource(`/api/vaults/${vault.id}/events`);
+      source.onopen = () => { refresh(); void now.current.session?.check(); };
+      source.onerror = () => {
+        if (source?.readyState !== EventSource.CLOSED || stopped) return; // otherwise the browser tries again itself
+        again = window.setTimeout(() => { api("GET", "/session").catch(() => {}); connect(); }, 5_000);
+      };
+      source.addEventListener("change", (message) => {
+        const event = JSON.parse((message as MessageEvent<string>).data) as VaultEvent;
+        const open = now.current.session;
+        if (event.operation === "move") follow(event.from!, event.to!);
+        else if (open && (event.paths.includes(open.path) || [event.from, event.to].some((p) => p && isInside(open.path, p)))) void open.check(event.revision);
+        later();
+      });
+    };
+    refresh();
+    connect();
+    return () => { stopped = true; source?.close(); clearTimeout(again); clearTimeout(soon); };
+  }, [vault.id]);
+
+  useEffect(() => {
+    const leave = (event: BeforeUnloadEvent) => { const s = now.current.session; if (s?.unsaved) { void s.save(); event.preventDefault(); } };
+    const hide = () => { if (document.hidden) void now.current.session?.save(); };
+    const keys = (event: KeyboardEvent) => {
+      if (!(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey || document.querySelector("dialog[open]")) return;
+      if (event.key === "k") { event.preventDefault(); setSearching(true); }
+      if (event.key === "e" && now.current.session) { event.preventDefault(); setMode(document.querySelector(".editor[hidden]") ? "source" : "read"); }
+      if (event.key === "s") event.preventDefault();
+    };
+    addEventListener("beforeunload", leave); document.addEventListener("visibilitychange", hide); addEventListener("keydown", keys);
+    return () => { removeEventListener("beforeunload", leave); document.removeEventListener("visibilitychange", hide); removeEventListener("keydown", keys); };
+  }, []);
+
+  const settle = async (item: Item) => {
+    const s = now.current.session;
+    if (s?.loaded && isInside(s.path, item.path) && !(await s.save())) throw new ApiError("UNSAVED", "The open note has edits that are not saved yet. Settle that first.");
+  };
+  const duplicate = async (item: Item) => {
+    try {
+      await settle(item);
+      const { content } = await api<{ content: string }>("GET", `/vaults/${vault.id}/notes${query({ path: item.path })}`);
+      for (let n = 1; ; n++) {
+        const to = join(parentOf(item.path), `${title(item.path)} copy${n > 1 ? ` ${n}` : ""}.md`);
+        try { await api("POST", `/vaults/${vault.id}/notes`, { path: to, content }); return navigate(noteUrl(vault.id, to)); }
+        catch (error) { if (!(error instanceof ApiError && error.code === "ALREADY_EXISTS") || n > 50) throw error; }
+      }
+    } catch (error) { say(messageOf(error)); }
+  };
+  const signOut = async (deleteDrafts: boolean) => {
+    if (deleteDrafts) for (const key of draftKeys(site.user.id)) localStorage.removeItem(key);
+    await api("DELETE", "/session").catch(() => {});
+    signedOut.dispatchEvent(new Event("signed-out"));
+  };
+  const askSignOut = async () => {
+    await now.current.session?.save();
+    const drafts = draftKeys(site.user.id).length;
+    drafts ? setLeaving(drafts) : void signOut(false);
+  };
+
+  const itemMenu = (item: Item, from: HTMLElement) => {
+    const copyPath = { label: "Copy path", go: () => void navigator.clipboard.writeText(item.path).then(() => say("Path copied."), () => say(item.path)) };
+    const change = [{ label: "Rename", go: () => setDialog({ type: "rename", item }) }, { label: "Move", go: () => setDialog({ type: "move", item }) }];
+    const trash = { label: "Move to trash", danger: true, separated: true, go: () => setDialog({ type: "trash", item }) };
+    setMenu({ from, items: item.kind === "folder"
+      ? [...(canEdit ? [{ label: "New document", go: () => setDialog({ type: "new-note", folder: item.path }) }, { label: "New folder", go: () => setDialog({ type: "new-folder", folder: item.path }) }, ...change] : []), copyPath, ...(canEdit ? [trash] : [])]
+      : [...(canEdit ? [...change, { label: "Duplicate", go: () => void duplicate(item) }] : []), copyPath, ...(canEdit ? [trash] : [])] });
+  };
+  const vaultMenu = (from: HTMLElement) => setMenu({ from, items: [
+    ...site.vaults.map((v) => ({ label: v.name, checked: v.id === vault.id, go: () => navigate(folderUrl(v.id, "")) })),
+    { label: "Add a vault", separated: true, go: () => navigate("/new") },
+    { label: "Trash", separated: true, go: () => navigate(`/trash/${vault.id}`) },
+    { label: "Settings", go: () => navigate(`/settings/${vault.id}`) },
+    { label: "Sign out", go: () => void askSignOut() },
+  ] });
+  const themeMenu = (from: HTMLElement) => setMenu({ from, items: ([["system", "Same as this device"], ["light", "Light"], ["dark", "Dark"]] as [Theme, string][])
+    .map(([theme, label]) => ({ label, checked: site.theme === theme, go: () => site.setTheme(theme) })) });
+
+  const folder = route.page === "folder" ? route.path : route.page === "note" ? parentOf(route.path) : "";
+  const newNote = () => setDialog({ type: "new-note", folder });
+  const newFolder = () => setDialog({ type: "new-folder", folder });
+  const current: Item | null = path ? { path, kind: route.page as Item["kind"] } : null;
+  const files = (
+    <>
+      <div className="side-head">
+        <Link href={folderUrl(vault.id, "")} title={`Top of ${vault.name}`}>{vault.name}</Link>
+        {canEdit && <><IconButton icon="newNote" label="New document" onClick={newNote} /><IconButton icon="newFolder" label="New folder" onClick={newFolder} /></>}
+        {phone ? <IconButton icon="close" label="Close files" onClick={() => setDrawer(false)} /> : <IconButton icon="side" label="Hide files" onClick={() => setSide("hidden")} />}
+      </div>
+      <Tree vault={vault.id} listings={listings} open={open} toggle={toggle} current={current} onMenu={itemMenu} phone={phone} />
+    </>
+  );
+  const crumbs = path ? path.split("/") : [];
+  const up = path ? parentOf(path) : null;
+
+  return (
+    <div className={`app ${phone ? "phone" : ""}`}>
+      <header className="top">
+        {phone ? <>
+          <IconButton icon="menu" label="Files" onClick={() => setDrawer(true)} />
+          {up !== null ? <Link className="up" href={folderUrl(vault.id, up)}><Icon name="back" /><span>{up ? nameOf(up) : vault.name}</span></Link> : <span className="up">{route.page === "folder" ? vault.name : ""}</span>}
+          <IconButton icon="search" label="Search" onClick={() => setSearching(true)} />
+          <IconButton icon="dots" label="Vaults and settings" onClick={(e) => vaultMenu(e.currentTarget)} />
+        </> : <>
+          <div className="top-left"><button type="button" className="vault" aria-label="Vaults and settings" onClick={(e) => vaultMenu(e.currentTarget)}><span className="logo"><Icon name="logo" size={22} /></span>Branchmark<Icon name="down" size={14} /></button></div>
+          <button type="button" className="search-button" onClick={() => setSearching(true)}><Icon name="search" size={16} /><span>Search notes</span><kbd>{/Mac|iP/.test(navigator.platform) ? "⌘ K" : "Ctrl K"}</kbd></button>
+          <div className="top-right"><IconButton icon="theme" label="Light or dark" onClick={(e) => themeMenu(e.currentTarget)} /></div>
+        </>}
+      </header>
+      <div className="middle">
+        {!phone && side === "shown" && <div className="side">{files}</div>}
+        <main>
+          {!phone && <div className="where">
+            {side === "hidden" && <IconButton icon="side" label="Show files" onClick={() => setSide("shown")} />}
+            <nav className="crumbs" aria-label="Location">
+              <Link href={folderUrl(vault.id, "")}>{vault.name}</Link>
+              {crumbs.map((c, i) => <span key={i}><span aria-hidden="true">/</span>{i < crumbs.length - 1 ? <Link href={folderUrl(vault.id, crumbs.slice(0, i + 1).join("/"))}>{c}</Link> : <span aria-current="page">{route.page === "note" ? title(c) : c}</span>}</span>)}
+            </nav>
+          </div>}
+          {held.length > 0 && route.page !== "outside" && <div className="banner"><span>{count(held.length, "change")} made outside Branchmark {held.length === 1 ? "needs" : "need"} your decision.</span><Link href={`/outside/${vault.id}`}>Review</Link></div>}
+          {route.page === "note" && session && session.path === route.path && <NotePage key={session.path} vault={vault.id} userId={site.user.id} session={session} canEdit={canEdit} phone={phone} tick={tick} mode={mode} setMode={setMode} say={say}
+            onMenu={(from) => itemMenu({ path: session.path, kind: "note" }, from)} />}
+          {route.page === "folder" && <FolderPage key={route.path} vault={vault} path={route.path} listing={listings.get(route.path)} missing={missing} canEdit={canEdit} newNote={newNote} newFolder={newFolder} onMenu={itemMenu} />}
+          {route.page === "trash" && <TrashPage vault={vault} canEdit={canEdit} tick={tick} say={say} />}
+          {route.page === "outside" && <Outside vault={vault} held={held} reload={loadHeld} say={say} />}
+          {route.page === "settings" && <Settings site={site} say={say} signOut={() => void askSignOut()} />}
+        </main>
+      </div>
+      {phone && drawer && <Dialog title="Files" onClose={() => setDrawer(false)}><div className="drawer">{files}</div></Dialog>}
+      {searching && <Search vault={vault.id} folder={folder} close={() => setSearching(false)} />}
+      {menu && <Menu key={menu.items[0]?.label} {...menu} onClose={() => setMenu(null)} />}
+      {dialog && <ItemDialogs vault={vault.id} dialog={dialog} close={() => setDialog(null)} settle={settle}
+        created={(item) => { setDialog(null); reload(); if (item.kind === "note") setMode("source"); navigate(item.kind === "note" ? noteUrl(vault.id, item.path) : folderUrl(vault.id, item.path)); }}
+        moved={(from, to) => { setDialog(null); follow(from, to); reload(); say(parentOf(from) === parentOf(to) ? "Renamed." : `Moved to ${parentOf(to) || "the top of the vault"}.`); }}
+        trashed={(item, id) => {
+          setDialog(null);
+          if (path !== null && isInside(path, item.path)) navigate(folderUrl(vault.id, parentOf(item.path)));
+          reload();
+          say("Moved to the trash.", { label: "Undo", go: () => void api("POST", `/vaults/${vault.id}/trash/restore`, { id }).then(() => { reload(); say("Restored."); }, (e) => say(messageOf(e))) });
+        }} />}
+      {leaving > 0 && <Dialog title="Some text is not saved" onClose={() => setLeaving(0)}>
+        <p>{count(leaving, "note has", "notes have")} edits that could not be saved. They are kept in this browser, where anyone who uses it could read them.</p>
+        <div className="buttons"><button type="button" className="button" onClick={() => setLeaving(0)}>Stay</button><button type="button" className="button danger" onClick={() => void signOut(true)}>Delete them and sign out</button><button type="button" className="button primary" onClick={() => void signOut(false)}>Keep them and sign out</button></div>
+      </Dialog>}
+      {toast && <div className="toast" role="status"><span>{toast.text}</span>{toast.action && <button type="button" onClick={() => { toast.action!.go(); }}>{toast.action.label}</button>}</div>}
+    </div>
+  );
+}
+
+function FolderPage({ vault, path, listing, missing, canEdit, newNote, newFolder, onMenu }: {
+  vault: VaultInfo; path: string; listing: Listing | undefined; missing: boolean; canEdit: boolean; newNote: () => void; newFolder: () => void; onMenu: (item: Item, from: HTMLElement) => void;
+}) {
+  if (missing) return <div className="scroll"><div className="page"><div className="empty"><strong>There is no folder here</strong><span>It may have been moved, renamed or put in the trash.</span><Link href={folderUrl(vault.id, "")}>Go to the top of the vault</Link></div></div></div>;
+  const items: Item[] = [...(listing?.folders ?? []).map((n): Item => ({ path: join(path, n), kind: "folder" })), ...(listing?.notes ?? []).map((n): Item => ({ path: join(path, n), kind: "note" }))];
+  return (
+    <div className="scroll"><div className="page">
+      <div className="folder-head"><h1>{path ? nameOf(path) : vault.name}</h1>
+        {canEdit && <div className="buttons"><button type="button" className="button" onClick={newFolder}><Icon name="newFolder" />New folder</button><button type="button" className="button primary" onClick={newNote}><Icon name="newNote" />New document</button></div>}</div>
+      {listing && (items.length ? (
+        <ul className="children">{items.map((item) => (
+          <li key={`${item.kind}:${item.path}`} className={item.kind} onContextMenu={(e) => { e.preventDefault(); onMenu(item, e.currentTarget); }}>
+            <Link href={item.kind === "folder" ? folderUrl(vault.id, item.path) : noteUrl(vault.id, item.path)}><Icon name={item.kind} size={22} /><span>{item.kind === "folder" ? nameOf(item.path) : title(item.path)}</span>{item.kind === "folder" && <Icon name="chevron" size={16} />}</Link>
+          </li>
+        ))}</ul>
+      ) : <div className="empty"><strong>Nothing in this folder yet</strong><span>{canEdit ? `New documents and folders you create here are saved inside ${path ? `“${nameOf(path)}”` : "this vault"}.` : "It has no notes or folders."}</span></div>)}
+    </div></div>
+  );
+}

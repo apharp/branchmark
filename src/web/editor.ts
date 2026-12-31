@@ -1,0 +1,75 @@
+import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
+import { markdown, markdownKeymap, markdownLanguage } from "@codemirror/lang-markdown";
+import { yamlFrontmatter } from "@codemirror/lang-yaml";
+import { syntaxHighlighting } from "@codemirror/language";
+import { languages } from "@codemirror/language-data";
+import { search, searchKeymap } from "@codemirror/search";
+import { Annotation, EditorSelection, EditorState, Transaction, type ChangeSet, type Text } from "@codemirror/state";
+import { EditorView, drawSelection, highlightActiveLine, keymap, lineNumbers } from "@codemirror/view";
+import { classHighlighter } from "@lezer/highlight";
+
+/** Marks a change that came from the server, so it is not sent back. */
+const fromServer = Annotation.define<boolean>();
+
+/** Puts marks around the selection, or takes them away. */
+export const wrap = (mark: string) => (view: EditorView) => {
+  view.dispatch(view.state.changeByRange((range) => {
+    const { doc } = view.state;
+    const [before, after] = [doc.sliceString(range.from - mark.length, range.from), doc.sliceString(range.to, range.to + mark.length)];
+    // A single * next to another * belongs to bold text.
+    const single = mark.length > 1 || (doc.sliceString(range.from - 2, range.from) !== "**" || doc.sliceString(range.from - 3, range.from) === "***");
+    if (before === mark && after === mark && single)
+      return { changes: [{ from: range.from - mark.length, to: range.from }, { from: range.to, to: range.to + mark.length }], range: EditorSelection.range(range.from - mark.length, range.to - mark.length) };
+    return { changes: [{ from: range.from, insert: mark }, { from: range.to, insert: mark }], range: EditorSelection.range(range.from + mark.length, range.to + mark.length) };
+  }), { userEvent: "input", scrollIntoView: true });
+  view.focus();
+  return true;
+};
+
+/** Starts every selected line with a mark, or takes it away when all of them have it. Other marks of its kind are replaced. */
+export const startLines = (mark: string, kind: RegExp) => (view: EditorView) => {
+  const { state } = view;
+  const lines = new Map(state.selection.ranges.flatMap((r) => {
+    const found = [];
+    for (let at = state.doc.lineAt(r.from); ; at = state.doc.line(at.number + 1)) { found.push([at.number, at] as const); if (at.to >= r.to) return found; }
+  }));
+  const parts = [...lines.values()].filter((l) => l.text.trim() || lines.size === 1).map((line) => {
+    const [, indent = "", old = ""] = new RegExp(`^(\\s*)(${kind.source})?`).exec(line.text) ?? [];
+    return { from: line.from + indent.length, old };
+  });
+  const remove = parts.every((p) => p.old === mark);
+  view.dispatch({ changes: parts.map(({ from, old }) => ({ from, to: from + old.length, insert: remove ? "" : mark })), userEvent: "input", scrollIntoView: true });
+  view.focus();
+  return true;
+};
+
+export const addLink = (view: EditorView) => {
+  const { from, to } = view.state.selection.main;
+  const text = view.state.sliceDoc(from, to);
+  view.dispatch({ changes: { from, to, insert: `[${text}]()` }, selection: { anchor: text ? from + text.length + 3 : from + 1 }, userEvent: "input", scrollIntoView: true });
+  view.focus();
+  return true;
+};
+
+export const LIST = /[-*+] \[[ xX]\] |[-*+] |\d+[.)] /;
+export const HEADING = /#{1,6} /;
+
+export interface EditorOptions { parent: HTMLElement; doc: Text; readOnly: boolean; label: string; onEdit: (changes: ChangeSet) => void; onSave: () => void }
+
+export function makeEditor({ parent, doc, readOnly, label, onEdit, onSave }: EditorOptions) {
+  const view = new EditorView({ parent, state: EditorState.create({ doc, extensions: [
+    lineNumbers(), history(), drawSelection(), highlightActiveLine(), EditorView.lineWrapping, search({ top: true }),
+    EditorState.allowMultipleSelections.of(true), EditorState.readOnly.of(readOnly), EditorView.editable.of(!readOnly),
+    EditorView.contentAttributes.of({ "aria-label": label, spellcheck: "true" }),
+    yamlFrontmatter({ content: markdown({ base: markdownLanguage, codeLanguages: languages }) }), syntaxHighlighting(classHighlighter),
+    keymap.of([
+      { key: "Mod-s", preventDefault: true, run: () => { onSave(); return true; } },
+      { key: "Mod-b", run: wrap("**") }, { key: "Mod-i", run: wrap("*") }, { key: "Mod-Shift-k", run: addLink },
+      ...markdownKeymap, ...searchKeymap, ...historyKeymap, indentWithTab, ...defaultKeymap,
+    ]),
+    EditorView.updateListener.of((update) => {
+      if (update.docChanged && !update.transactions.some((t) => t.annotation(fromServer))) onEdit(update.changes);
+    }),
+  ] }) });
+  return { view, replace: (changes: ChangeSet) => view.dispatch({ changes, annotations: [fromServer.of(true), Transaction.addToHistory.of(false)] }) };
+}

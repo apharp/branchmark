@@ -3,15 +3,18 @@ services:
     build: .
     init: true
     restart: unless-stopped
-    # The user that owns the two folders below.
+    # The user that owns the folders below.
     user: "${APP_UID:-1000}:${APP_GID:-1000}"
     environment:
       BASE_URL: ${BASE_URL:?Set BASE_URL in .env}
       ALLOWED_HOSTS: ${ALLOWED_HOSTS:-}
       TRUSTED_PROXIES: ${TRUSTED_PROXIES:-}
+      OPEN_FROM: /notes
     volumes:
       - ${VAULT_DIR:-./vault}:/vault
       - ${STATE_DIR:-./state}:/state
+      # Notes you already have. The app can open folders inside it, and touches none until you choose one.
+      - ${NOTES_DIR:-./notes}:/notes
     ports:
       - "127.0.0.1:${APP_PORT:-8080}:8080"
     read_only: true

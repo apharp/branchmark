@@ -2,21 +2,24 @@
 
 A self-hosted Markdown workspace. Notes stay ordinary files in ordinary folders, every save is a Git commit, and AI clients can read and edit them through MCP.
 
-**Status:** the server works and is tested: sign-in, private vaults, search, history, a web API and an MCP server that lets AI clients read and make small edits. There is no app to open in a browser yet.
+**Status:** the first web app works and is tested: first-run setup, opening existing notes, browsing, reading, editing, search, trash and history. AI clients can read and make small edits through MCP. Live preview, diagrams, images and attachments are not built yet.
 
 ## Run
 
 You need Docker and an HTTPS address, such as one served by Caddy. To try it on one computer, use `BASE_URL=http://localhost:8080`.
 
-1. Copy `.env.example` to `.env` and fill it in. Create the vault and state folders, owned by the user you named.
+1. Copy `.env.example` to `.env` and fill it in. Create the vault, state and notes folders, owned by the user you named.
 2. Start it with `docker compose up -d --build`.
-3. Add yourself with `docker compose exec branchmark node src/server/admin.ts add-user <username>`. It asks for a password without showing it. Run it without arguments to see the other commands.
+3. Open the address in a browser and create your account. Unless the address is on localhost, it asks for the setup code that `docker compose logs branchmark` shows.
+4. Start an empty vault, or open a folder of notes from the notes folder. The app shows what is in it first, and works on a copy unless you say otherwise.
+
+To add more users or reset a password, run `docker compose exec branchmark node src/server/admin.ts` to see the commands.
 
 With Caddy in another container, put both on one Docker network and proxy to `branchmark:8080`. Set `TRUSTED_PROXIES` to Caddy's address.
 
 AI clients connect to `https://<your address>/mcp` with an API token in an `Authorization: Bearer` header. Each token opens one vault, either read-only or with editing.
 
-Back up both folders, including the hidden `.git` folder in each vault.
+Back up the vault and state folders, and any notes folder you opened in place, including the hidden `.git` folder in each vault.
 
 ## Develop
 
@@ -24,8 +27,11 @@ You need Node.js 26.15.1 or newer and Git 2.41 or newer.
 
 ```bash
 npm ci
-npm run check   # types and all tests
+npx playwright install chromium   # once, for the browser tests
+npm run check                     # types, all tests, the web app's build and browser tests
 ```
+
+To run it without Docker, use `npm run build`, then `npm start` with `VAULT_ROOT`, `STATE_ROOT` and `BASE_URL` set. `OPEN_FROM` lists the folders whose notes the app may open.
 
 Tests create temporary vaults and never touch your notes.
 
@@ -40,6 +46,8 @@ Tests create temporary vaults and never touch your notes.
 | `src/server/search/` | Full-text search |
 | `src/server/http/` | Web server, sign-in, the web app's API, live changes |
 | `src/server/mcp/` | MCP server and its five tools |
+| `src/web/` | The web app (React and CodeMirror) |
+| `tests/browser/` | Tests of the built app in a real browser |
 | `src/server/main.ts`, `admin.ts` | Starting the server, managing users |
 | `docs/architecture-v0.3.md` | Original requirements |
 | `docs/decisions.md` | What changed since, and test results |

@@ -23,6 +23,9 @@ Interface mock-up: https://claude.ai/artifact/NgLF3NMiLR2pnqGkdcLp1E
 | 13 | Version 1 includes the groundwork for 12: a vault membership list with read or edit access, permanent user and vault IDs, a vault named and access checked on every request, API tokens tied to one user and one vault, and separate note and state folders per vault. The web app can switch between a user's vaults. Access applies to whole vaults, not folders. *Proposed; Andy asked for a recommendation.* | Hard to add later. A vault shares one Git history, so hiding one folder is not reliable. |
 | 14 | Changes made by other programs are recorded automatically once a file has been unchanged for 10 seconds, as commits marked "outside". Deletions, and more than 20 changes at once, wait for a person. Replaces the rule in v0.3 §5.2 and T08 that every outside change needs approval. | Andy's choice, December 30, 2026. Approving every edit blocks each note until someone acts. Recorded changes can still be compared and undone. |
 
+| 15 | The first account is created on a first-run page and becomes the administrator. Unless the address is on localhost, the page needs a setup code from the server's log. Replaces the typed command in 11 for the first user. *Proposed; Andy has not confirmed the setup code.* | Andy does not want to type commands. The code stops a stranger from claiming a new public server first. |
+| 16 | An administrator can open an existing folder as a vault, only from the places listed in `OPEN_FROM`. The app shows what it found, then either copies the folder (the default) or uses it in place. *Proposed.* | Real notes are touched only after a clear choice. |
+
 ## How moving, trash and history work
 
 - A move, trash or restore is one rename on disk and at most one commit. The journal records it first, so an interrupted one is finished or undone at the next start.
@@ -32,7 +35,7 @@ Interface mock-up: https://claude.ai/artifact/NgLF3NMiLR2pnqGkdcLp1E
 - Names that differ only by capitals or accents count as the same name, because Macs and Linux disagree about them.
 - History follows moves that Branchmark recorded. For moves made elsewhere, Git guesses, and the entry is marked `guessed`.
 - Folders that contain another Git repository cannot be moved or trashed.
-- Not built yet: emptying the trash, and link warnings when moving.
+- Not built yet: emptying the trash.
 
 ## How outside changes work
 
@@ -54,7 +57,26 @@ Interface mock-up: https://claude.ai/artifact/NgLF3NMiLR2pnqGkdcLp1E
 - Notes over 2 MB are listed, moved and kept in history, but not opened, edited or searched inside.
 - The search index is `search.sqlite` in each vault's state folder. It holds note text, can be deleted at any time, and is compared with the disk at least every 30 seconds while someone searches.
 - Live change notices carry paths and revisions, never content. A browser must reload what it shows after connecting, because earlier notices are not replayed.
-- Not built yet: attachments, adopting an existing folder or repository as a vault, and scheduled packing of Git files.
+- Not built yet: attachments, and scheduled packing of Git files.
+
+## How the web app works
+
+- Vite builds `src/web` into `dist/web`. The server loads it into memory and serves it with a strict content security policy: no outside scripts, fonts or pictures.
+- The editor sends changes, not whole notes, so untouched bytes and mixed line endings stay as they were. It saves 3 seconds after typing stops, on Ctrl/Cmd+S, and when leaving the note.
+- Unsaved text is kept in the browser until the server has it, so it survives a lost connection or a closed tab. Signing out asks before deleting it.
+- When a note changes elsewhere, an open note without edits updates itself. With edits, both texts are shown and the person picks one. The other stays in history or on disk until then.
+- HTML in notes is shown as text, and pictures as a label. Nothing in a note runs or loads.
+- Renaming or moving warns about links that will stop working. It does not rewrite them.
+- Not built yet: live preview, Mermaid, pictures and attachments, wiki links, drag and drop, emptying the trash, removing a vault, and managing users or passwords in the app.
+
+## Results from the web app milestone
+
+| Question | Result |
+| --- | --- |
+| Do the main tasks work in a real browser? | Yes, 11 tests in Chromium, including a phone-sized window. Safari and Firefox are untested. |
+| Does an AI edit show up in an open note, and can it be undone? | Yes. It appears by itself and can be restored from History. |
+| How long does opening 10,000 notes take? | About 6 seconds, copied or in place, on Andy's Mac. |
+| Untested | Andy's real notes, HTTPS through Andy's own proxy, and real phones. |
 
 ## Results from the server milestone
 
