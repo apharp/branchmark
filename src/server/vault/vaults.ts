@@ -8,13 +8,13 @@ import { SearchIndex, type SearchRequest } from "../search/index.ts";
 import { copyInto, overlaps, preview, refused, type Preview } from "./adopt.ts";
 import { isHidden, isNote, locate } from "./paths.ts";
 import { Remotes, type RemoteOptions, type RemoteStatus } from "./remote.ts";
-import { Vault } from "./vault.ts";
+import { Vault, type Actor } from "./vault.ts";
 
 /** Who is asking: a signed-in user, or an API token's grant. Pass a grant whole, so its own limits apply. */
 export type Caller = { userId: string } | Grant;
 
 /** What a vault opened for reading offers. */
-export type ReadableVault = Pick<Vault, "read" | "list" | "inspect" | "history" | "version" | "compare" | "listTrash" | "subscribe" | "linksBrokenBy" | "attachment" | "fileRevision">;
+export type ReadableVault = Pick<Vault, "read" | "list" | "inspect" | "history" | "version" | "compare" | "listTrash" | "subscribe" | "links" | "linkChanges" | "recent" | "attachment" | "fileRevision">;
 
 /** A folder on the server that is not a vault yet: one of the allowed starting points, and a path below it. */
 export interface Place { root: number; path: string }
@@ -192,6 +192,12 @@ export class Vaults {
     this.#accounts.putVaultBack(ownerId, vaultId);
     await this.#opened(vaultId, found.folder);
     return this.#accounts.vaultFor(ownerId, vaultId);
+  }
+
+  /** Removes these items from a vault's trash for good. Only its owner may, because nobody can bring back what Git does not hold. */
+  async emptyTrash(ownerId: string, vaultId: string, ids: string[], actor: Actor) {
+    const { id, folder } = this.#accounts.ownedVault(ownerId, vaultId);
+    return (await this.#opened(id, folder)).vault.emptyTrash({ ids, actor });
   }
 
   async #owned(ownerId: string, vaultId: string) {

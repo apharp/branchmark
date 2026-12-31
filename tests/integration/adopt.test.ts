@@ -130,10 +130,10 @@ describe("link warnings", () => {
     expect(vault).toBeNull(); // not a vault yet
     const made = await open("Links", true);
     const links = await site.vaults.open({ userId: andy }, made.id, "read");
-    expect((await links.linksBrokenBy("Folder", "Moved")).sort()).toEqual(["Index.md", "Ref.md"]);
-    expect((await links.linksBrokenBy("Folder", "Deep/Moved")).sort()).toEqual(["Folder/B note.md", "Index.md", "Ref.md"]);
-    expect((await links.linksBrokenBy("Folder/A.md", null)).sort()).toEqual(["Index.md"]);
-    expect(await links.linksBrokenBy("Plain.md", "Other.md")).toEqual([]);
+    expect((await links.linkChanges("Folder", "Moved")).notes).toEqual(["Index.md", "Ref.md"]);
+    expect((await links.linkChanges("Folder", "Deep/Moved")).notes).toEqual(["Folder/B note.md", "Index.md", "Ref.md"]);
+    expect((await links.linkChanges("Folder/A.md", null)).notes).toEqual(["Index.md"]);
+    expect((await links.linkChanges("Plain.md", "Other.md")).notes).toEqual([]);
   });
 });
 

@@ -4,6 +4,7 @@ WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --ignore-scripts
 COPY vite.config.ts ./
+COPY src/shared ./src/shared
 COPY src/web ./src/web
 RUN npm run build
 
@@ -22,6 +23,7 @@ COPY --from=packages /app/node_modules ./node_modules
 # Files may be private to their owner on the host, but any user can run the container.
 COPY --chmod=755 package.json ./
 COPY --chmod=755 src/server ./src/server
+COPY --chmod=755 src/shared ./src/shared
 COPY --chmod=755 --from=web /app/dist/web ./dist/web
 ENV NODE_ENV=production VAULT_ROOT=/vault STATE_ROOT=/state HOST=0.0.0.0 PORT=8080
 USER node

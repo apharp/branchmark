@@ -18,7 +18,8 @@ const id = z.uuid();
 const kind = z.enum(["note", "folder", "file"]);
 const access = z.enum(["read", "edit"]);
 const revision = z.string().max(100);
-const version = z.strictObject({ commit: z.string().max(64), path });
+const commit = z.string().max(64);
+const version = z.strictObject({ commit, path });
 const count = (max: number, standard: number) => z.coerce.number().int().min(1).max(max).default(standard);
 const changes = z.array(z.union([z.number().int().min(0), z.tuple([z.number().int().min(0)], z.string())])).max(100_000);
 const outsideChange = z.strictObject({ change: z.enum(["added", "edited", "deleted", "renamed"]), path, from: path.nullable(), blob: z.string().max(64).nullable() });
@@ -138,14 +139,36 @@ export function registerVaultRoutes(api: FastifyInstance, accounts: Accounts, va
 
     vault.get("/links", async (request) => {
       const query = input(z.strictObject({ path, to: path.optional() }), request.query);
-      return { notes: await (await reader(request)).linksBrokenBy(query.path, query.to ?? null) };
+      return (await reader(request)).linkChanges(query.path, query.to ?? null);
     });
+    /** Where wiki links written in a note lead, as paths. Null stands for nowhere. */
+    vault.post("/links/resolve", async (request) => {
+      const body = input(z.strictObject({ from: path, targets: z.array(path).max(1000) }), request.body);
+      return { paths: await (await reader(request)).links.resolve(body.from, body.targets) };
+    });
+    vault.get("/links/suggest", async (request) => {
+      const query = input(z.strictObject({ from: path, q: z.string().max(500).default("") }), request.query);
+      return { items: await (await reader(request)).links.suggest(query.from, query.q) };
+    });
+    vault.get("/links/back", async (request) => (await reader(request)).links.backlinks(input(z.strictObject({ path }), request.query).path));
+    vault.get("/links/broken", async (request) => (await reader(request)).links.broken());
 
     const item = { path, kind, expected: revision };
-    vault.post("/move", async (request) => (await writer(request)).move({ ...input(z.strictObject({ ...item, to: path }), request.body), actor: actor(request) }));
+    vault.post("/move", async (request) => (await writer(request)).move({ ...input(z.strictObject({ ...item, to: path, links: z.boolean().default(true) }), request.body), actor: actor(request) }));
     vault.post("/trash", async (request) => (await writer(request)).trash({ ...input(z.strictObject(item), request.body), actor: actor(request) }));
     vault.get("/trash", async (request) => ({ items: await (await reader(request)).listTrash() }));
     vault.post("/trash/restore", async (request) => (await writer(request)).restoreTrash({ ...input(z.strictObject({ id }), request.body), actor: actor(request) }));
+
+    /** Exactly the items a person was shown, never whatever is there by now. */
+    vault.post("/trash/empty", async (request) =>
+      vaults.emptyTrash(me(request), vaultId(request), input(z.strictObject({ ids: z.array(id).min(1).max(100_000) }), request.body).ids, actor(request)));
+
+    vault.get("/recent", async (request) => {
+      const query = input(z.strictObject({ before: commit.optional(), limit: count(200, 50), source: z.enum(["web", "mcp", "outside"]).optional() }), request.query);
+      return (await reader(request)).recent(query);
+    });
+    vault.post("/recent/undo", async (request) =>
+      (await writer(request)).undo({ ...input(z.strictObject({ commit, first: commit.optional(), path: path.optional() }), request.body), actor: actor(request) }));
 
     vault.get("/search", async (request) => {
       const query = input(z.strictObject({ q: z.string().max(500), folder: path.default(""), limit: count(50, 20), offset: z.coerce.number().int().min(0).max(100_000).default(0) }), request.query);

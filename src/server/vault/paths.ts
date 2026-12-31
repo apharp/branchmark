@@ -13,7 +13,7 @@ export interface Located {
 }
 
 /** Names that some disks treat as the same name. */
-const fold = (name: string) => name.normalize("NFC").toLowerCase().normalize("NFC");
+export const fold = (name: string) => name.normalize("NFC").toLowerCase().normalize("NFC");
 export const isNote = (name: string) => /\.md$/i.test(name);
 export const isHidden = (name: string) => name.startsWith(".");
 

@@ -4,11 +4,13 @@ import { basename, dirname, join } from "node:path";
 import { VaultError } from "../errors.ts";
 import { waitForLock } from "../lock.ts";
 import { Git, blobId, type GitFile } from "../git/git.ts";
-import { compare, history, readVersion, type Version } from "./history.ts";
+import { LinkIndex, type Plan } from "../links/index.ts";
+import { checkCommit, compare, history, readVersion, type Version } from "./history.ts";
 import { MANY, OutsideScanner, SETTLE_MS, changeKey, keyPaths, visible, type HeldChange, type OutsideChange } from "./outside.ts";
 import { ATTACHMENTS, checkFile, isAttachment, numbered } from "./files.ts";
-import { linksBrokenBy } from "./links.ts";
 import { isHidden, isNote, locate, type Kind } from "./paths.ts";
+import { movedPath } from "../links/names.ts";
+import { recent, recorded, type RecentRequest } from "./recent.ts";
 import { Trash, type TrashItem } from "./trash.ts";
 import { flush, sameTree, snapshot, treeRevision, type Snapshot } from "./tree.ts";
 
@@ -33,12 +35,20 @@ interface Request { actor: Actor; requestId?: string }
 interface ItemRequest extends Request { path: string; kind: Kind; expected: string }
 /** The commit is null when Git tracks nothing in the item. */
 export interface ItemResult { path: string; commit: string | null }
+export interface MoveResult extends ItemResult {
+  /** Present when links were asked for. */
+  links?: { /** Notes whose links now lead to the new place. */ updated: string[]; /** Notes with links that could not be updated. */ left: string[]; /** True when an error stopped it. It is finished before the next change. */ pending: boolean };
+}
+/** What undoing did. The path is null when the item went to the trash. */
+export interface UndoResult { path: string | null; commit: string | null }
 
 /** Named points where a crash is simulated in tests. */
 export const STEPS = ["objects", "journal", "temp", "swap", "ref", "index"] as const;
 /** The same for moves, trash and restore. Only notes pass "link", and only restore passes "temp". */
 export const ITEM_STEPS = ["objects", "journal", "temp", "link", "swap", "ref", "index", "kept"] as const;
-export type Step = (typeof STEPS)[number] | (typeof ITEM_STEPS)[number];
+/** The same for the link updates that follow a move. "links file" comes before each note is replaced. */
+export const LINK_STEPS = ["links journal", "links start", "links file", "links swap", "links ref", "links index"] as const;
+export type Step = (typeof STEPS)[number] | (typeof ITEM_STEPS)[number] | (typeof LINK_STEPS)[number];
 
 /** Notes larger than this are listed, moved and kept in history, but not opened, edited or searched inside. */
 export const MAX_NOTE_BYTES = 2 * 1024 * 1024;
@@ -49,12 +59,12 @@ const MAX_WAIT_MS = 60_000;
 /** Something changed in the vault. Never carries note content. */
 export interface VaultEvent {
   /** "outside" means another program's changes appeared, changed or went away, before being recorded. */
-  operation: "save" | "move" | "trash" | "restore" | "record" | "folder" | "outside";
-  /** Where the item was. Null when it is new, and for "record" and "outside". */
+  operation: "save" | "move" | "trash" | "restore" | "record" | "folder" | "outside" | "links" | "emptied";
+  /** Where the item was. Null when it is new, and when `paths` is used. */
   from: string | null;
-  /** Where the item is now. Null when it was deleted, and for "record" and "outside". */
+  /** Where the item is now. Null when it was deleted, and when `paths` is used. */
   to: string | null;
-  /** The files affected by "record" and "outside". */
+  /** The files affected by "record", "outside" and "links". */
   paths: string[];
   /** The new revision of a saved note. */
   revision: string | null;
@@ -78,6 +88,13 @@ interface ItemEntry {
   /** Tracked paths whose Git index lines change. */
   paths: string[];
   actor?: VaultEvent["actor"];
+}
+/** New text for notes that link to something being moved. Written before the move, and carried out after it. */
+interface LinksEntry {
+  id: string; action: "links"; branch: string; from: string; to: string;
+  /** The notes, at their paths after the move. */
+  files: { path: string; old: string; next: string; oldRevision: string; newRevision: string }[];
+  actor: Actor; requestId: string;
 }
 type JournalEntry = SaveEntry | ItemEntry;
 type Change = { path: string; mode: string; blob: string } | { path: string; blob: null };
@@ -114,6 +131,8 @@ export class Vault {
   /** Held during every change, so a backup by another process never copies half of one. */
   #lock: string;
   #trash: Trash;
+  /** Which note links to what. */
+  readonly links: LinkIndex;
   #scanner: OutsideScanner;
   /** When each outside change was first seen in its present state. */
   #firstSeen = new Map<string, number>();
@@ -128,6 +147,7 @@ export class Vault {
     this.#work = join(state, "work");
     this.#lock = join(state, "vault.lock");
     this.#trash = new Trash(state);
+    this.links = new LinkIndex(root);
     this.#scanner = new OutsideScanner(this.git);
     this.#onStep = onStep;
   }
@@ -154,6 +174,7 @@ export class Vault {
   }
 
   #emit(event: Partial<VaultEvent> & Pick<VaultEvent, "operation">) {
+    this.links.changed();
     for (const listener of this.#listeners) {
       try { listener({ from: null, to: null, paths: [], revision: null, actor: null, ...event }); } catch { /* must never interrupt a save */ }
     }
@@ -192,15 +213,48 @@ export class Vault {
       untracked: files.filter((f) => !Object.hasOwn(tracked, f)) };
   }
 
-  /** Notes whose links would stop working if an item moved, or were deleted when `to` is null. */
-  linksBrokenBy(path: string, to: string | null) { return linksBrokenBy(this.root, path, to); }
+  /** Notes whose links would lead nowhere or elsewhere if an item moved, or was deleted when `to` is null. `left` lists those that a move could not update. */
+  async linkChanges(path: string, to: string | null): Promise<{ notes: string[]; left: string[] }> {
+    if (to === null) { const notes = await this.links.affected(path, null); return { notes, left: notes }; }
+    const { rewrites, left } = await this.#planLinks(path, to, "HEAD");
+    return { notes: [...new Set([...rewrites.map((r) => r.path), ...left])].sort(), left };
+  }
+
+  /** Works out new links for a move. Notes that Git does not hold as they are on disk are left alone, because a change could not be undone. */
+  async #planLinks(path: string, to: string, commit: string): Promise<Plan> {
+    const plan = await this.links.plan(path, to);
+    const known = new Map(plan.rewrites.length ? (await this.git.files(commit)).map((f) => [f.path, f]) : []);
+    const safe = plan.rewrites.filter((r) => known.get(r.path)?.blob === blobId(r.bytes) && known.get(r.path)!.mode !== "120000");
+    return { rewrites: safe, left: [...new Set([...plan.left, ...plan.rewrites.filter((r) => !safe.includes(r)).map((r) => r.path)])].sort() };
+  }
+
+  /** The vault's latest changes, newest first. */
+  recent(request: RecentRequest) { return recent(this.git, request); }
 
   history(path: string, limit = 100) { return history(this.git, path, limit); }
   version(version: Version) { return readVersion(this.git, version); }
   compare(older: Version | null, newer: Version | { current: string } | null) { return compare(this.git, older, newer); }
 
   async listTrash() {
-    return (await this.#trash.list()).map(({ tree, tracked, ...item }) => ({ ...item, files: tree.files.length }));
+    return (await this.#trash.list()).map(({ tree, tracked, ...item }) => {
+      const only = tree.files.filter((f) => !Object.hasOwn(tracked, f.path)).map((f) => (f.path ? `${item.path}/${f.path}` : item.path));
+      return { ...item, files: tree.files.length, /** How many files exist nowhere but in the trash, and the first of them. */ lost: only.length, only: only.slice(0, 100) };
+    });
+  }
+
+  /** Removes exactly these items from the trash, for good. What Git holds of them stays in the history. */
+  emptyTrash({ ids, actor }: { ids: string[]; actor: Actor }): Promise<{ removed: number }> {
+    return this.#exclusive(async () => {
+      let removed = 0;
+      for (const id of new Set(ids)) {
+        const item = await this.#trash.read(id).catch((e) => { if (e instanceof VaultError && e.code === "NOT_FOUND") return null; throw e; }); // restored meanwhile
+        if (!item) continue;
+        await this.#trash.discard(id);
+        removed++;
+      }
+      if (removed) this.#emit({ operation: "emptied", actor: who(actor) });
+      return { removed };
+    });
   }
 
   /** Changes made by other programs: those about to be recorded, and those that need a person. */
@@ -381,57 +435,224 @@ export class Vault {
   }
 
   /** Moves or renames a note or a folder with everything in it. Never replaces anything. */
-  move({ path, kind, expected, to, actor, requestId = randomUUID() }: ItemRequest & { to: string }): Promise<ItemResult> {
-    return this.#exclusive(async () => {
-      const { inode, files, tracked, ...head } = await this.#examine(path, kind, expected);
-      if (to.startsWith(`${path}/`)) throw new VaultError("PATH_INVALID", "A folder cannot be moved into itself.");
-      await this.#free(to, kind, path);
-      const moved = files.map((f) => ({ ...f, path: to + f.path.slice(path.length) }));
-      const commit = files.length ? await this.#buildCommit(head.parent, [...files.map((f) => ({ path: f.path, blob: null })), ...moved], actor, requestId,
-        { operation: "move", summary: `${path} to ${to}`, trailers: { From: path, To: to } }) : null;
-      await this.#onStep("objects");
+  move(request: ItemRequest & { to: string; /** Also update links, so that each keeps leading to the same file. */ links?: boolean }): Promise<MoveResult> {
+    return this.#exclusive(() => this.#move(request));
+  }
+
+  async #move({ path, kind, expected, to, links = false, actor, requestId = randomUUID() }: ItemRequest & { to: string; links?: boolean }): Promise<MoveResult> {
+    const { inode, files, tracked, ...head } = await this.#examine(path, kind, expected);
+    if (to.startsWith(`${path}/`)) throw new VaultError("PATH_INVALID", "A folder cannot be moved into itself.");
+    await this.#free(to, kind, path);
+    const moved = files.map((f) => ({ ...f, path: to + f.path.slice(path.length) }));
+    const commit = files.length ? await this.#buildCommit(head.parent, [...files.map((f) => ({ path: f.path, blob: null })), ...moved], actor, requestId,
+      { operation: "move", summary: `${path} to ${to}`, trailers: { From: path, To: to } }) : null;
+    await this.#onStep("objects");
+    const { entry, left } = links ? await this.#prepareLinks(path, to, head, actor, requestId) : { entry: null, left: [] };
+    await this.#onStep("links journal");
+    try {
       await this.#run({ id: randomUUID(), action: "move", kind, branch: head.branch, parent: head.parent, commit, from: path, to, inode, trash: null,
         paths: [...files, ...moved].map((f) => f.path), actor: who(actor) });
-      return { path: to, commit };
+    } catch (error) {
+      if (entry && !(error instanceof VaultError && error.code === "COMMIT_PENDING")) await this.#dropJournal(entry);
+      throw error;
+    }
+    if (!links) return { path: to, commit };
+    // The move is made and committed. Whatever happens to the links now, it stands.
+    try {
+      const updated = entry ? await this.#relink(entry) : [];
+      const missed = entry?.files.map((f) => f.path).filter((p) => !updated.includes(p)) ?? [];
+      return { path: to, commit, links: { updated, left: [...left.map((p) => movedPath(p, path, to)!), ...missed], pending: false } };
+    } catch { return { path: to, commit, links: { updated: [], left: [], pending: true } }; }
+  }
+
+  /** Stores the new text of notes that link to an item, and writes down what to do once it has moved. */
+  async #prepareLinks(from: string, to: string, { branch, parent }: { branch: string; parent: string }, actor: Actor, requestId: string) {
+    const { rewrites, left } = await this.#planLinks(from, to, parent);
+    if (!rewrites.length) return { entry: null, left };
+    const files: LinksEntry["files"] = [];
+    for (const { path, revision, bytes, next } of rewrites) {
+      await this.git.raw(["hash-object", "-w", "--no-filters", "--stdin"], { input: next });
+      files.push({ path: movedPath(path, from, to)!, old: blobId(bytes), next: blobId(next), oldRevision: revision, newRevision: revisionOf(next) });
+    }
+    const entry: LinksEntry = { id: randomUUID(), action: "links", branch, from, to, files, actor, requestId };
+    await this.#writeJournal(entry);
+    return { entry, left };
+  }
+
+  /**
+   * Updates links after a move, as one commit of its own, so that the history can still follow the moved notes.
+   * Can be repeated after an interruption at any point. Notes that changed since are left alone. Returns the notes that were updated.
+   */
+  async #relink(entry: LinksEntry): Promise<string[]> {
+    const { branch, parent } = await this.#head();
+    const done: string[] = [];
+    // Without the move there is nothing to update.
+    if (branch !== entry.branch || !(await this.#find(entry.to)) || await this.#find(entry.from)) { await this.#dropJournal(entry); return done; }
+    await this.#onStep("links start");
+    const known = new Map((await this.git.files(parent)).map((f) => [f.path, f]));
+    const changes: Change[] = [];
+    const texts = this.git.blobs(entry.files.map((f) => f.next));
+    for (const { path, old, next, oldRevision, newRevision } of entry.files) {
+      const { value } = await texts.next();
+      const tracked = known.get(path);
+      if (tracked?.blob === next) { done.push(path); continue; }
+      const at = await locate(this.root, path, "note").catch((e) => { if (e instanceof VaultError) return null; throw e; });
+      if (!at?.exists || tracked?.blob !== old) continue;
+      const temp = join(dirname(at.file), `.branchmark-${entry.id}.tmp`);
+      await rm(temp, { force: true }); // from an interrupted attempt
+      const now = await readOrNull(at.file);
+      let revision = now && revisionOf(now);
+      if (revision === oldRevision) {
+        await writeDurably(temp, value as Buffer, (await stat(at.file)).mode & 0o777);
+        await this.#onStep("links file");
+        const last = await readOrNull(at.file);
+        if (last && revisionOf(last) === oldRevision) { await rename(temp, at.file); await flush(dirname(at.file)); revision = newRevision; } else { await rm(temp); revision = null; }
+      }
+      if (revision !== newRevision) continue;
+      changes.push({ path, mode: tracked.mode, blob: next });
+      done.push(path);
+    }
+    await this.#onStep("links swap");
+    if (changes.length) {
+      const commit = await this.#buildCommit(parent, changes, entry.actor, entry.requestId,
+        { operation: "links", summary: `in ${changes.length} ${changes.length === 1 ? "note" : "notes"} to ${entry.to}`, trailers: { From: entry.from, To: entry.to } });
+      await this.git.raw(["update-ref", "-m", "branchmark", branch, commit, parent]);
+      this.#emit({ operation: "links", paths: changes.map((c) => c.path), actor: who(entry.actor) });
+    }
+    await this.#onStep("links ref");
+    if (done.length) await this.#matchIndex(branch, done);
+    await this.#onStep("links index");
+    await this.#dropJournal(entry);
+    return done;
+  }
+
+  /**
+   * Undoes one recorded change as a new commit, and never by losing later work. Without a path, the whole move, deletion or restore is undone.
+   * With one, only what happened to that file, from the commit `first` up to `commit`. Later edits are kept if they do not overlap.
+   */
+  undo({ commit, path, first = commit, actor, requestId = randomUUID() }: Request & { commit: string; path?: string; first?: string }): Promise<UndoResult> {
+    return this.#exclusive(async () => {
+      await checkCommit(this.git, commit);
+      await checkCommit(this.git, first);
+      if (first !== commit && !(await this.git.isAncestor(first, commit))) throw new VaultError("INVALID_INPUT", "Those changes are in the wrong order.");
+      const change = await recorded(this.git, commit);
+      const before = `${first}^1`;
+      const cannot = () => new VaultError("PRECONDITION_FAILED", "This change cannot be undone in one step.");
+      const undoes = { actor, requestId };
+      if (path === undefined) {
+        if (change.operation === "moved" && change.from !== null && change.to !== null) return this.#moveBack(change.to, change.from, undoes);
+        if (change.operation === "deleted" && change.from !== null) return this.#bringBack(change.from, commit, before, undoes);
+        if (change.operation === "restored" && change.to !== null) return this.#takeAway(change.to, commit, undoes);
+        throw cannot();
+      }
+      if (!visible(path)) throw new VaultError("PATH_INVALID", "Hidden files cannot be changed here.");
+      const renamed = first === commit ? change.files.find((f) => f.path === path && f.from !== null) : undefined;
+      if (renamed) return this.#moveBack(path, renamed.from!, undoes);
+      const [was, became] = [await this.git.blobAt(before, path), await this.git.blobAt(commit, path)];
+      if (was === became) throw new VaultError("NOT_FOUND", "That change did nothing to this file.");
+      if (was === null) return this.#takeAway(path, commit, undoes);
+      if (became === null) return this.#bringBack(path, commit, before, undoes);
+      return this.#withoutChange(path, was, became, commit, undoes);
     });
   }
 
-  /** Deletes a note or folder, keeping all that is needed to restore it. */
-  trash({ path, kind, expected, actor, requestId = randomUUID() }: ItemRequest): Promise<ItemResult & { id: string }> {
-    return this.#exclusive(async () => {
-      const { file, inode, files, tracked, tree, branch, parent } = await this.#examine(path, kind, expected);
-      const id = randomUUID();
-      const commit = files.length ? await this.#buildCommit(parent, files.map((f) => ({ path: f.path, blob: null })), actor, requestId,
-        { operation: "trash", summary: path, trailers: { From: path } }) : null;
+  async #kindAt(path: string): Promise<Kind> {
+    const found = await this.#find(path);
+    if (!found) throw new VaultError("NOT_FOUND", `${basename(path)} is no longer where this change left it.`);
+    const kind = found.isDirectory() ? "folder" : kindOf(path);
+    return kind;
+  }
+
+  async #moveBack(path: string, to: string, request: Request): Promise<UndoResult> {
+    const kind = await this.#kindAt(path);
+    const { revision } = await this.#examine(path, kind, null);
+    const { commit } = await this.#move({ path, kind, expected: revision, to, links: true, ...request });
+    return { path: to, commit };
+  }
+
+  /** Moves something that a change added to the trash, if it is still as that change left it. */
+  async #takeAway(path: string, commit: string, request: Request): Promise<UndoResult> {
+    const kind = await this.#kindAt(path);
+    const { revision, tree, tracked } = await this.#examine(path, kind, null);
+    if (await this.git.blobAt(commit, path) !== await this.git.blobAt("HEAD", path) || tree.files.some((f) => !Object.hasOwn(tracked, f.path)))
+      throw new VaultError("REVISION_CONFLICT", `${basename(path)} changed since then. Delete it yourself if you no longer want it.`);
+    const { commit: made } = await this.#trashItem({ path, kind, expected: revision, ...request });
+    return { path: null, commit: made };
+  }
+
+  /** Puts back what a change deleted: from the trash if it is still there, or else what Git holds of it. */
+  async #bringBack(path: string, commit: string, before: string, request: Request): Promise<UndoResult> {
+    const kept = (await this.#trash.list()).find((t) => t.commit === commit && t.path === path);
+    if (kept) return this.#restoreItem(kept, kept.id, request);
+    const files = (await this.git.files(before, path)).filter((f) => f.mode !== "160000");
+    if (!files.length) throw new VaultError("NOT_FOUND", "There is nothing left of it to put back.");
+    const kind = files[0]!.path === path ? kindOf(path) : "folder";
+    const inside = files.map((f) => ({ ...f, path: f.path.slice(path.length + 1) }));
+    return this.#restoreItem({ id: "", path, kind, deletedAt: "", deletedBy: "", userId: null, commit, tree: treeOf(inside), tracked: Object.fromEntries(inside.map((f) => [f.path, f.mode])) }, null, request);
+  }
+
+  /** Takes one change out of a file, keeping what came after it. */
+  async #withoutChange(path: string, was: string, became: string, commit: string, request: Request): Promise<UndoResult> {
+    const { file, exists } = await locate(this.root, path, kindOf(path));
+    if (!exists) throw new VaultError("NOT_FOUND", `${basename(path)} is no longer where this change left it.`);
+    const now = await readFile(file);
+    let bytes: Uint8Array = (await this.git.raw(["cat-file", "blob", was])).stdout;
+    if (blobId(now) !== became) {
+      const overlap = new VaultError("REVISION_CONFLICT", "Later edits touch the same lines, so this change cannot be undone by itself. Use the note's history to go back to an earlier version.");
+      if (!isNote(path) || now.length > MAX_NOTE_BYTES) throw overlap;
+      const parts = [now, (await this.git.raw(["cat-file", "blob", became])).stdout, bytes];
+      const names = parts.map(() => join(this.#work, randomUUID()));
       try {
-        await this.#trash.stage({ id, path, kind, deletedAt: new Date().toISOString(), deletedBy: actor.name, userId: actor.userId ?? null, commit, tree, tracked }, file);
-      } catch (error) {
-        await this.#trash.unstage(id);
-        throw error;
-      }
-      await this.#onStep("objects");
-      await this.#run({ id, action: "trash", kind, branch, parent, commit, from: path, to: sibling(path, `.branchmark-${id}.tmp`), inode, trash: id,
-        paths: files.map((f) => f.path), actor: who(actor) });
-      return { path, commit, id };
-    });
+        for (const [i, part] of parts.entries()) await writeDurably(names[i]!, part, 0o600);
+        const merged = await this.git.raw(["merge-file", "-p", "-q", ...names], { okCodes: Array.from({ length: 256 }, (_, i) => i) });
+        if (merged.code) throw overlap;
+        bytes = merged.stdout;
+      } finally { for (const name of names) await rm(name, { force: true }); }
+    }
+    if (isNote(path) && bytes.length > MAX_NOTE_BYTES) throw tooLarge();
+    const saved = await this.#save({ path, expected: revisionOf(now), bytes, ...request }, "restore", ` without ${commit.slice(0, 7)}`, kindOf(path));
+    if (!saved.changed) throw new VaultError("PRECONDITION_FAILED", "This change is already undone.");
+    return { path, commit: saved.commit };
+  }
+
+  /** Deletes a note or folder, keeping all that is needed to restore it. */
+  trash(request: ItemRequest): Promise<ItemResult & { id: string }> { return this.#exclusive(() => this.#trashItem(request)); }
+
+  async #trashItem({ path, kind, expected, actor, requestId = randomUUID() }: ItemRequest): Promise<ItemResult & { id: string }> {
+    const { file, inode, files, tracked, tree, branch, parent } = await this.#examine(path, kind, expected);
+    const id = randomUUID();
+    const commit = files.length ? await this.#buildCommit(parent, files.map((f) => ({ path: f.path, blob: null })), actor, requestId,
+      { operation: "trash", summary: path, trailers: { From: path } }) : null;
+    try {
+      await this.#trash.stage({ id, path, kind, deletedAt: new Date().toISOString(), deletedBy: actor.name, userId: actor.userId ?? null, commit, tree, tracked }, file);
+    } catch (error) {
+      await this.#trash.unstage(id);
+      throw error;
+    }
+    await this.#onStep("objects");
+    await this.#run({ id, action: "trash", kind, branch, parent, commit, from: path, to: sibling(path, `.branchmark-${id}.tmp`), inode, trash: id,
+      paths: files.map((f) => f.path), actor: who(actor) });
+    return { path, commit, id };
   }
 
   /** Puts a deleted note or folder back where it was, if nothing is there now. */
   restoreTrash({ id: trash, actor, requestId = randomUUID() }: Request & { id: string }): Promise<ItemResult> {
-    return this.#exclusive(async () => {
-      const item = await this.#trash.read(trash);
-      const { path, kind, tree, tracked } = item;
-      await this.#free(path, kind);
-      const { branch, parent } = await this.#head();
-      const files = tree.files.filter((f) => Object.hasOwn(tracked, f.path))
-        .map((f) => ({ path: f.path ? `${path}/${f.path}` : path, mode: tracked[f.path]!, blob: f.blob }));
-      const commit = files.length ? await this.#buildCommit(parent, files, actor, requestId, { operation: "restore", summary: path, trailers: { To: path } }) : null;
-      await this.#onStep("objects");
-      const id = randomUUID();
-      await this.#run({ id, action: "restore", kind, branch, parent, commit, from: sibling(path, `.branchmark-${id}.tmp`), to: path, inode: null, trash,
-        paths: files.map((f) => f.path), actor: who(actor) }, item);
-      return { path, commit };
-    });
+    return this.#exclusive(async () => this.#restoreItem(await this.#trash.read(trash), trash, { actor, requestId }));
+  }
+
+  /** Builds a deleted item again. `trash` is its place in the trash, if it is there. */
+  async #restoreItem(item: TrashItem, trash: string | null, { actor, requestId = randomUUID() }: Request): Promise<ItemResult> {
+    const { path, kind, tree, tracked } = item;
+    await this.#free(path, kind);
+    const { branch, parent } = await this.#head();
+    const files = tree.files.filter((f) => Object.hasOwn(tracked, f.path))
+      .map((f) => ({ path: f.path ? `${path}/${f.path}` : path, mode: tracked[f.path]!, blob: f.blob }));
+    const commit = files.length ? await this.#buildCommit(parent, files, actor, requestId, { operation: "restore", summary: path, trailers: { To: path } }) : null;
+    await this.#onStep("objects");
+    const id = randomUUID();
+    await this.#run({ id, action: "restore", kind, branch, parent, commit, from: sibling(path, `.branchmark-${id}.tmp`), to: path, inode: null, trash,
+      paths: files.map((f) => f.path), actor: who(actor) }, item);
+    return { path, commit };
   }
 
   #exclusive<T>(work: () => Promise<T>): Promise<T> {
@@ -571,8 +792,8 @@ export class Vault {
     await this.#finish(entry);
   }
 
-  async #save({ path, expected, bytes, actor, requestId = randomUUID() }: SaveRequest, operation: string, note = ""): Promise<SaveResult> {
-    const { file, exists, clash } = await locate(this.root, path, operation === "attach" ? "file" : "note");
+  async #save({ path, expected, bytes, actor, requestId = randomUUID() }: SaveRequest, operation: string, note = "", kind: Kind = operation === "attach" ? "file" : "note"): Promise<SaveResult> {
+    const { file, exists, clash } = await locate(this.root, path, kind);
     if (clash !== null) throw new VaultError("ALREADY_EXISTS", "A name there differs only by capitals or accents.", { path: clash });
     const before = exists ? await readOrNull(file) : null;
     const oldRevision = before && revisionOf(before);
@@ -676,12 +897,8 @@ export class Vault {
   }
 
   async #close(entry: JournalEntry) {
-    // The normal index only matters to other Git tools, so match HEAD for these paths.
     const paths = "action" in entry ? entry.paths : [entry.path];
-    if (paths.length) {
-      const files = new Map<string, GitFile>((await this.git.files(entry.branch, paths.length === 1 ? paths[0] : undefined)).map((f) => [f.path, f]));
-      await this.git.raw(["update-index", "-z", "--index-info"], { input: indexLines(paths.map((path) => files.get(path) ?? { path, blob: null })) }).catch(() => {});
-    }
+    if (paths.length) await this.#matchIndex(entry.branch, paths);
     await this.#onStep("index");
     if (!("action" in entry)) await rm(join(dirname(join(this.root, entry.path)), entry.temp), { force: true });
     else if (entry.action === "trash") {
@@ -695,12 +912,18 @@ export class Vault {
     await this.#dropJournal(entry);
   }
 
-  async #dropJournal(entry: JournalEntry) {
+  /** The normal index only matters to other Git tools, so match HEAD for these paths. */
+  async #matchIndex(branch: string, paths: string[]) {
+    const files = new Map<string, GitFile>((await this.git.files(branch, paths.length === 1 ? paths[0] : undefined)).map((f) => [f.path, f]));
+    await this.git.raw(["update-index", "-z", "--index-info"], { input: indexLines(paths.map((path) => files.get(path) ?? { path, blob: null })) }).catch(() => {});
+  }
+
+  async #dropJournal(entry: { id: string }) {
     await rm(join(this.#pending, `${entry.id}.json`), { force: true });
     await flush(this.#pending);
   }
 
-  async #writeJournal(entry: JournalEntry) {
+  async #writeJournal(entry: JournalEntry | LinksEntry) {
     const draft = join(this.#work, `${entry.id}.json`);
     await writeDurably(draft, JSON.stringify(entry), 0o600);
     await rename(draft, join(this.#pending, `${entry.id}.json`));
@@ -709,9 +932,11 @@ export class Vault {
 
   /** Completes or cancels interrupted changes by comparing the disk and the branch with the journal. */
   async #recover() {
-    for (const name of await readdir(this.#pending)) {
-      if (!name.endsWith(".json")) continue;
-      const entry: JournalEntry = JSON.parse(await readFile(join(this.#pending, name), "utf8"));
+    const entries: (JournalEntry | LinksEntry)[] = [];
+    for (const name of await readdir(this.#pending)) if (name.endsWith(".json")) entries.push(JSON.parse(await readFile(join(this.#pending, name), "utf8")));
+    const isLinks = (e: JournalEntry | LinksEntry): e is LinksEntry => "action" in e && e.action === "links";
+    for (const entry of entries.sort((a, b) => Number(isLinks(a)) - Number(isLinks(b)))) { // links come after their move
+      if (isLinks(entry)) { await this.#relink(entry); continue; }
       if ("action" in entry) { await this.#recoverItem(entry); continue; }
       const head = await this.git.text(["rev-parse", "--verify", `${entry.branch}^{commit}`]);
       if (await this.git.isAncestor(entry.commit, head)) { await this.#close(entry); continue; }
@@ -727,3 +952,18 @@ export class Vault {
 /** Input for update-index. Removals come first, so a file can take a removed folder's name. */
 const indexLines = (changes: Change[]) => [...changes].sort((a, b) => Number(a.blob !== null) - Number(b.blob !== null))
   .map((c) => (c.blob === null ? `0 ${"0".repeat(40)}\t${c.path}\0` : `${c.mode} ${c.blob}\t${c.path}\0`)).join("");
+
+/** A folder as Git holds it, in the order snapshot() lists it. Git keeps no other permissions than whether a file can be run. */
+function treeOf(files: GitFile[]): Snapshot {
+  const tree: Snapshot = { folders: [], files: [] };
+  const visit = (path: string, inside: GitFile[]) => {
+    const own = inside.find((f) => f.path === path);
+    if (own) { tree.files.push({ path, type: own.mode === "120000" ? "link" : "file", mode: own.mode === "120000" ? 0 : own.mode === "100755" ? 0o755 : 0o644, blob: own.blob }); return; }
+    tree.folders.push(path);
+    const start = path ? path.length + 1 : 0;
+    const names = Map.groupBy(inside, (f) => f.path.slice(start).split("/")[0]!);
+    for (const name of [...names.keys()].sort()) visit(path ? `${path}/${name}` : name, names.get(name)!);
+  };
+  visit("", files);
+  return tree;
+}

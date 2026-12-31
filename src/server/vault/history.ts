@@ -6,7 +6,8 @@ import { checkPath, locate } from "./paths.ts";
 export interface Version { commit: string; path: string }
 export interface HistoryEntry extends Version {
   /** Absent from a "deleted" entry's own commit; restore its `previous` version instead. */
-  action: "created" | "edited" | "moved" | "deleted" | "restored";
+  /** "links" is an update of links after another item moved. */
+  action: "created" | "edited" | "moved" | "deleted" | "restored" | "links";
   previous: Version | null;
   time: string;
   author: string;
@@ -39,7 +40,7 @@ async function log(git: Git, from: string, path: string, limit: number): Promise
   return rows;
 }
 
-function trailers(message: string) {
+export function trailers(message: string) {
   return new Map([...message.matchAll(/^Branchmark-(\w+): (.*)$/gm)].map((m) => [m[1]!, m[2]!]));
 }
 
@@ -97,7 +98,7 @@ export async function history(git: Git, path: string, limit: number): Promise<{ 
       const source = found.get("Actor")?.split("/")[0];
       entries.push({
         commit: row.commit, path, time: row.time, author: row.author, summary: row.message.split("\n")[0]!,
-        action: other ? "moved" : row.status === "D" ? "deleted" : found.get("Operation") === "restore" ? "restored" : row.status === "A" ? "created" : "edited",
+        action: other ? "moved" : row.status === "D" ? "deleted" : found.get("Operation") === "restore" ? "restored" : found.get("Operation") === "links" ? "links" : row.status === "A" ? "created" : "edited",
         previous: row.parent && (row.status !== "A" || other) ? { commit: row.parent, path: other?.path ?? path } : null,
         source: source === "web" || source === "mcp" || source === "system" || source === "outside" ? source : "external",
         userId: found.get("User") ?? null, guessed: other?.guessed ?? false,
@@ -108,14 +109,18 @@ export async function history(git: Git, path: string, limit: number): Promise<{ 
   return { entries: entries.slice(0, limit), more: entries.length > limit };
 }
 
+/** Refuses commits that are not in the vault's own history. */
+export async function checkCommit(git: Git, commit: string) {
+  if (!/^[0-9a-f]{40}$/.test(commit) || (await git.raw(["merge-base", "--is-ancestor", commit, "HEAD"], { okCodes: [0, 1, 128] })).code !== 0)
+    throw new VaultError("NOT_FOUND", "There is no such version.");
+}
+
 /** Finds a version's blob. Only commits in the vault's own history count. */
 async function blobOf(git: Git, { commit, path }: Version): Promise<string> {
   checkPath(path, "note");
-  const missing = new VaultError("NOT_FOUND", "There is no such version.");
-  if (!/^[0-9a-f]{40}$/.test(commit)) throw missing;
-  const known = await git.raw(["merge-base", "--is-ancestor", commit, "HEAD"], { okCodes: [0, 1, 128] });
-  const file = known.code === 0 ? (await git.files(commit, path)).find((f) => f.path === path) : undefined;
-  if (!file || file.mode === "160000") throw missing;
+  await checkCommit(git, commit);
+  const file = (await git.files(commit, path)).find((f) => f.path === path);
+  if (!file || file.mode === "160000") throw new VaultError("NOT_FOUND", "There is no such version.");
   return file.blob;
 }
 

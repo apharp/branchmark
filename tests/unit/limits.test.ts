@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { applyBounded, outlineBounded } from "../../src/server/edits/bounded.ts";
 import { applyChangeSet } from "../../src/server/edits/changeset.ts";
-import { linksBrokenBy } from "../../src/server/vault/links.ts";
+import { LinkIndex } from "../../src/server/links/index.ts";
 import { bytes } from "../helpers/vault.ts";
 
 const timed = async (work: () => unknown) => { const from = performance.now(); await work(); return performance.now() - from; };
@@ -21,11 +21,20 @@ describe("text made to be slow", () => {
     expect(Buffer.from((await applyBounded(bytes("a x\r\n"), edit)).bytes).toString()).toBe("a y\r\n");
     await expect(applyBounded(bytes("x x"), edit)).rejects.toMatchObject({ code: "AMBIGUOUS_MATCH", details: { matches: 2 } });
   });
-  it("looks for links without slowing down", async () => {
+  it("gives up on looking for links in one note, and still finds the others", async () => {
     const root = mkdtempSync(join(tmpdir(), "branchmark-"));
     writeFileSync(join(root, "Slow.md"), `${"](< ".repeat(400_000)}[a](<Other note.md>)`);
     writeFileSync(join(root, "Other note.md"), "x");
-    expect(await timed(async () => expect(await linksBrokenBy(root, "Other note.md", null)).toEqual(["Slow.md"]))).toBeLessThan(3_000);
+    writeFileSync(join(root, "Index.md"), "[a](<Other note.md>)");
+    let ticks = 0;
+    const timer = setInterval(() => { ticks++; }, 20);
+    const links = new LinkIndex(root);
+    expect(await links.affected("Other note.md", null)).toEqual(["Index.md"]); // the rest still works
+    clearInterval(timer);
+    expect(ticks).toBeGreaterThan(100);
+    expect((await links.broken()).unread).toEqual(["Slow.md"]);
+    links.changed();
+    expect(await timed(() => links.refresh())).toBeLessThan(500); // not tried again until it changes
   });
   it("applies a replacement on every line of a large note quickly", async () => {
     const lines = 40_000;

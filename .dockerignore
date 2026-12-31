@@ -2,6 +2,7 @@
 !package.json
 !package-lock.json
 !src/server
+!src/shared
 !src/web
 !vite.config.ts
 **/.DS_Store
