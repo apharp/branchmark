@@ -8,6 +8,10 @@ export interface Config {
   hosts: string[];
   /** Proxies whose forwarding headers are believed. */
   trustedProxies: string[];
+  /** Folders whose subfolders an administrator may open as vaults. */
+  openFrom: string[];
+  /** Whether only this computer can reach the app, so the first visitor may set it up without a code. */
+  local: boolean;
 }
 
 const LOOPBACK = ["localhost", "127.0.0.1", "[::1]"];
@@ -28,5 +32,6 @@ export function readConfig(env: Record<string, string | undefined>): Config {
   const port = Number(env.PORT?.trim() || 8080);
   if (!Number.isInteger(port) || port < 0 || port > 65_535) throw new Error("PORT must be a port number.");
   return { vaults, state, host: env.HOST?.trim() || "127.0.0.1", port, origin: url.origin,
-    hosts: [url.hostname, ...list("ALLOWED_HOSTS")], trustedProxies: list("TRUSTED_PROXIES") };
+    hosts: [url.hostname, ...list("ALLOWED_HOSTS")], trustedProxies: list("TRUSTED_PROXIES"),
+    openFrom: list("OPEN_FROM").map((p) => resolve(p)), local: LOOPBACK.includes(url.hostname) };
 }

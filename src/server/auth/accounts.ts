@@ -6,7 +6,7 @@ import { VaultError } from "../errors.ts";
 import { hashPassword, verifyPassword } from "./passwords.ts";
 
 export type Access = "read" | "edit";
-export interface User { id: string; username: string; disabled: boolean }
+export interface User { id: string; username: string; disabled: boolean; /** May open existing folders on the server as vaults. The first user is one. */ admin: boolean }
 export interface VaultInfo { id: string; name: string; folder: string; ownerId: string; access: Access }
 export interface TokenInfo { id: string; name: string; vaultId: string; access: Access }
 /** What one API token allows right now. */
@@ -35,6 +35,9 @@ const STEPS = [`
   CREATE TABLE sessions (
     hash TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id), expires INTEGER NOT NULL
   ) STRICT;
+`, `
+  ALTER TABLE users ADD COLUMN admin INTEGER NOT NULL DEFAULT 0 CHECK (admin IN (0, 1));
+  UPDATE users SET admin = 1 WHERE rowid = (SELECT min(rowid) FROM users);
 `];
 /** How long a browser stays signed in. */
 export const SESSION_MS = 30 * 24 * 60 * 60 * 1000;
@@ -74,20 +77,23 @@ export class Accounts {
 
   close() { this.#db.close(); }
 
-  async createUser(username: string, password: string): Promise<User> {
+  /** With `first`, only works while there are no users at all. */
+  async createUser(username: string, password: string, { first = false } = {}): Promise<User> {
     const name = username.normalize("NFKC").trim().toLowerCase();
     if (!/^[a-z0-9][a-z0-9._-]{0,31}$/.test(name))
       throw new VaultError("INVALID_INPUT", "Use a username of 1 to 32 letters, numbers, dots, dashes or underscores.");
     const id = randomUUID();
     const hash = await hashPassword(password);
-    const { changes } = this.#db.prepare("INSERT INTO users (id, username, password) VALUES (?, ?, ?) ON CONFLICT (username) DO NOTHING").run(id, name, hash);
-    if (!changes) throw new VaultError("ALREADY_EXISTS", "That username is taken.");
-    return { id, username: name, disabled: false };
+    const row = this.#db.prepare(`
+      INSERT INTO users (id, username, password, admin) SELECT ?, ?, ?, NOT EXISTS (SELECT 1 FROM users)
+      WHERE ? = 0 OR NOT EXISTS (SELECT 1 FROM users) ON CONFLICT (username) DO NOTHING RETURNING admin`).get(id, name, hash, first ? 1 : 0) as { admin: number } | undefined;
+    if (!row) throw new VaultError("ALREADY_EXISTS", first ? "Branchmark is already set up. Sign in instead." : "That username is taken.");
+    return { id, username: name, disabled: false, admin: row.admin === 1 };
   }
 
   users(): User[] {
-    return (this.#db.prepare("SELECT id, username, disabled FROM users ORDER BY username").all() as { id: string; username: string; disabled: number }[])
-      .map((u) => ({ id: u.id, username: u.username, disabled: u.disabled === 1 }));
+    return (this.#db.prepare("SELECT id, username, disabled, admin FROM users ORDER BY username").all() as { id: string; username: string; disabled: number; admin: number }[])
+      .map((u) => ({ id: u.id, username: u.username, disabled: u.disabled === 1, admin: u.admin === 1 }));
   }
 
   /** Also signs the user out everywhere. API tokens keep working. */
@@ -121,20 +127,20 @@ export class Accounts {
 
   sessionUser(session: string, now = Date.now()): User | null {
     const row = this.#db.prepare(`
-      SELECT u.id, u.username FROM sessions s JOIN users u ON u.id = s.user_id
-      WHERE s.hash = ? AND s.expires > ? AND u.disabled = 0`).get(digest(session), now) as { id: string; username: string } | undefined;
-    return row ? { ...row, disabled: false } : null;
+      SELECT u.id, u.username, u.admin FROM sessions s JOIN users u ON u.id = s.user_id
+      WHERE s.hash = ? AND s.expires > ? AND u.disabled = 0`).get(digest(session), now) as { id: string; username: string; admin: number } | undefined;
+    return row ? { id: row.id, username: row.username, disabled: false, admin: row.admin === 1 } : null;
   }
 
   /** Null for an unknown user, a wrong password or a disabled user, without saying which. */
   async checkPassword(username: string, password: string): Promise<User | null> {
-    const find = () => this.#db.prepare("SELECT id, username, password, disabled FROM users WHERE username = ?")
-      .get(username.normalize("NFKC").trim().toLowerCase()) as { id: string; username: string; password: string; disabled: number } | undefined;
+    const find = () => this.#db.prepare("SELECT id, username, password, disabled, admin FROM users WHERE username = ?")
+      .get(username.normalize("NFKC").trim().toLowerCase()) as { id: string; username: string; password: string; disabled: number; admin: number } | undefined;
     const row = find();
     const matches = await verifyPassword(password, row?.password ?? await this.#decoy);
     const now = find(); // the account may have changed while hashing
     if (!row || !matches || !now || now.disabled || now.password !== row.password) return null;
-    return { id: row.id, username: row.username, disabled: false };
+    return { id: row.id, username: row.username, disabled: false, admin: now.admin === 1 };
   }
 
   addVault(id: string, name: string, folder: string, ownerId: string) {

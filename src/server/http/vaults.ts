@@ -37,6 +37,16 @@ export function registerVaultRoutes(api: FastifyInstance, accounts: Accounts, va
     return reply.code(201).send({ id: made.id, name: made.name, access: made.access });
   });
 
+  // Existing folders on the server. Only the administrator gets past Vaults here.
+  const place = { root: z.coerce.number().int().min(0).max(100).default(0), path: path.default("") };
+  api.get("/places", async (request) => vaults.browse(userOf(request).id, input(z.strictObject(place), request.query)));
+  api.get("/places/preview", async (request) => vaults.preview(userOf(request).id, input(z.strictObject(place), request.query)));
+  api.post("/places/open", async (request, reply) => {
+    const { name, copy, ...from } = input(z.strictObject({ ...place, name: z.string().max(400), copy: z.boolean() }), request.body);
+    const made = await vaults.adopt(userOf(request).id, { place: from, name, copy });
+    return reply.code(201).send({ id: made.id, name: made.name, access: made.access });
+  });
+
   api.get("/tokens", async (request) => ({ tokens: accounts.tokensFor(userOf(request).id) }));
   api.post("/tokens", async (request, reply) => {
     const body = input(z.strictObject({ vaultId: id, name: z.string().max(400), access: access.default("read") }), request.body);
@@ -74,6 +84,11 @@ export function registerVaultRoutes(api: FastifyInstance, accounts: Accounts, va
       return reply.code(201).send({ path: body.path });
     });
     vault.get("/folders/inspect", async (request) => (await reader(request)).inspect(input(z.strictObject({ path }), request.query).path));
+
+    vault.get("/links", async (request) => {
+      const query = input(z.strictObject({ path, to: path.optional() }), request.query);
+      return { notes: await (await reader(request)).linksBrokenBy(query.path, query.to ?? null) };
+    });
 
     const item = { path, kind, expected: revision };
     vault.post("/move", async (request) => (await writer(request)).move({ ...input(z.strictObject({ ...item, to: path }), request.body), actor: actor(request) }));

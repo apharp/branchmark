@@ -8,6 +8,7 @@ import { registerMcp } from "../mcp/server.ts";
 import type { Vaults } from "../vault/vaults.ts";
 import { registerSignIn } from "./session.ts";
 import { registerVaultRoutes } from "./vaults.ts";
+import { loadWeb } from "./web.ts";
 
 const STATUS: Record<ErrorCode, number> = {
   PATH_INVALID: 400, INVALID_INPUT: 400, PERMISSION_DENIED: 403, NOT_FOUND: 404, ALREADY_EXISTS: 409, REVISION_CONFLICT: 409, REPO_DIRTY: 409,
@@ -21,7 +22,8 @@ export type Report = (message: string, error: unknown) => void;
 
 /** The whole web server: sign-in, the web app's API and MCP. */
 export async function createApp(config: Pick<Config, "origin" | "hosts" | "trustedProxies">, accounts: Accounts, vaults: Vaults,
-  report: Report, limits: Limits = { all: 1200, signIn: 10 }): Promise<FastifyInstance> {
+  report: Report, limits: Limits = { all: 1200, signIn: 10 },
+  { web = null, setupCode = null }: { /** The built web app's folder. */ web?: string | null; /** Asked for when the first user is created. */ setupCode?: string | null } = {}): Promise<FastifyInstance> {
   const app = Fastify({ bodyLimit: MAX_BODY, trustProxy: config.trustedProxies.length ? config.trustedProxies : false });
   app.removeContentTypeParser("text/plain"); // JSON only, which other sites cannot send without asking first
 
@@ -50,7 +52,8 @@ export async function createApp(config: Pick<Config, "origin" | "hosts" | "trust
     report(`${request.method} ${request.routeOptions.url}`, error);
     return reply.code(500).send({ error: publicError(error) });
   });
-  app.setNotFoundHandler((_, reply) => fail(reply, 404, "NOT_FOUND", "There is nothing at this address."));
+  const sendWeb = web ? await loadWeb(web) : null;
+  app.setNotFoundHandler((request, reply) => sendWeb?.(request, reply) ?? fail(reply, 404, "NOT_FOUND", "There is nothing at this address."));
 
   app.get("/healthz", async () => ({ ok: true }));
   app.get("/readyz", async (_, reply) => {
@@ -58,7 +61,7 @@ export async function createApp(config: Pick<Config, "origin" | "hosts" | "trust
   });
   registerMcp(app, accounts, vaults, (error) => report("MCP", error));
   await app.register(async (api) => {
-    registerSignIn(api, config.origin, accounts, limits.signIn);
+    registerSignIn(api, config.origin, accounts, limits.signIn, setupCode);
     registerVaultRoutes(api, accounts, vaults);
   }, { prefix: "/api" });
   return app;

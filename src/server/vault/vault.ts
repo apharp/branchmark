@@ -5,6 +5,7 @@ import { VaultError } from "../errors.ts";
 import { Git, blobId, type GitFile } from "../git/git.ts";
 import { compare, history, readVersion, type Version } from "./history.ts";
 import { MANY, OutsideScanner, SETTLE_MS, changeKey, keyPaths, visible, type HeldChange, type OutsideChange } from "./outside.ts";
+import { linksBrokenBy } from "./links.ts";
 import { isHidden, isNote, locate, type Kind } from "./paths.ts";
 import { Trash, type TrashItem } from "./trash.ts";
 import { flush, sameTree, snapshot, treeRevision, type Snapshot } from "./tree.ts";
@@ -175,6 +176,9 @@ export class Vault {
       untracked: files.filter((f) => !Object.hasOwn(tracked, f)) };
   }
 
+  /** Notes whose links would stop working if an item moved, or were deleted when `to` is null. */
+  linksBrokenBy(path: string, to: string | null) { return linksBrokenBy(this.root, path, to); }
+
   history(path: string, limit = 100) { return history(this.git, path, limit); }
   version(version: Version) { return readVersion(this.git, version); }
   compare(older: Version | null, newer: Version | { current: string } | null) { return compare(this.git, older, newer); }
@@ -253,13 +257,34 @@ export class Vault {
     return { ready: shown.filter(settled), waiting: shown.filter((c) => !settled(c)), held };
   }
 
+  /** Commits the notes Git does not hold yet, when an existing folder becomes a vault. Never changes a note. */
+  baseline(actor: Actor): Promise<string | null> {
+    return this.#exclusive(async () => {
+      const head = await this.#head();
+      const fresh = (await this.#scanner.scan(head.parent)).changes.filter((c) => c.change === "added" && visible(c.path));
+      if (!fresh.length) return null;
+      return this.#record(head, fresh, actor, randomUUID(), { operation: "import", summary: `${fresh.length} ${fresh.length === 1 ? "note" : "notes"}` });
+    });
+  }
+
   /** Commits changes that are already on disk, without touching the files. */
-  async #record({ branch, parent }: { branch: string; parent: string }, list: OutsideChange[], actor: Actor, requestId: string) {
+  async #record({ branch, parent }: { branch: string; parent: string }, list: OutsideChange[], actor: Actor, requestId: string, about?: Description) {
     const modes = new Map((await this.git.files(parent)).map((f) => [f.path, f.mode]));
-    for (let i = 0; i < list.length; i += 8)
-      await Promise.all(list.slice(i, i + 8).filter((c) => c.blob !== null).map(async (c) => {
+    const changing = () => new VaultError("REVISION_CONFLICT", "A file is still changing. Try again.");
+    let files = list.filter((c) => c.blob !== null);
+    if (files.length > MANY) { // one process for many files. Git reads one name per line, so unusual names go below
+      const plain = files.filter((c) => !/^"|[\r\n]/.test(c.path));
+      files = files.filter((c) => /^"|[\r\n]/.test(c.path));
+      for (let i = 0; i < plain.length; i += 1000) {
+        const batch = plain.slice(i, i + 1000);
+        const ids = (await this.git.text(["hash-object", "-w", "--no-filters", "--stdin-paths"], { input: batch.map((c) => `${c.path}\n`).join("") })).split("\n");
+        if (!batch.every((c, n) => ids[n] === c.blob)) throw changing();
+      }
+    }
+    for (let i = 0; i < files.length; i += 8)
+      await Promise.all(files.slice(i, i + 8).map(async (c) => {
         const bytes = await readOrNull(join(this.root, c.path));
-        if (!bytes || blobId(bytes) !== c.blob) throw new VaultError("REVISION_CONFLICT", "A file is still changing. Try again.");
+        if (!bytes || blobId(bytes) !== c.blob) throw changing();
         await this.git.raw(["hash-object", "-w", "--no-filters", "--stdin"], { input: bytes });
       }));
     const changes = list.flatMap((c): Change[] => [
@@ -268,7 +293,7 @@ export class Vault {
     ]);
     const [only] = list;
     const summary = list.length > 1 ? `${list.length} changes` : `${only!.change} ${only!.from === null ? "" : `${only!.from} to `}${only!.path}`;
-    const commit = await this.#buildCommit(parent, changes, actor, requestId, { operation: "record", summary });
+    const commit = await this.#buildCommit(parent, changes, actor, requestId, about ?? { operation: "record", summary });
     await this.#onStep("objects");
     const entry: ItemEntry = { id: randomUUID(), action: "record", kind: "note", branch, parent, commit, from: "", to: "", inode: null, trash: null, paths: changes.map((c) => c.path), actor: who(actor) };
     await this.#writeJournal(entry);

@@ -30,20 +30,23 @@ export function makeVault(files: Record<string, string> = { "Projects/Story Bibl
 /** An empty installation: accounts plus a place for vaults. */
 export function makeSite() {
   const base = mkdtempSync(join(tmpdir(), "branchmark-"));
+  /** Where existing folders can be opened from. */
+  const outside = join(base, "outside");
+  mkdirSync(outside);
   const root = join(base, "vaults");
   const state = join(base, "state");
   const accounts = new Accounts(state);
-  return { root, state, accounts, vaults: new Vaults(accounts, root, state) };
+  return { root, state, outside, accounts, vaults: new Vaults(accounts, root, state, [outside]) };
 }
 
 export const ORIGIN = "https://notes.example.com";
 export const PASSWORD = "correct horse battery";
 
 /** The whole server over an empty installation. Unexpected errors are collected, so tests can check there were none. */
-export async function makeServer(limits?: { all: number; signIn: number }) {
+export async function makeServer(limits?: { all: number; signIn: number }, setupCode: string | null = null) {
   const site = makeSite();
   const errors: unknown[] = [];
   const app = await createApp({ origin: ORIGIN, hosts: ["notes.example.com", "127.0.0.1"], trustedProxies: [] }, site.accounts, site.vaults,
-    (_, error) => { errors.push(error); }, limits ?? { all: 100_000, signIn: 100_000 });
+    (_, error) => { errors.push(error); }, limits ?? { all: 100_000, signIn: 100_000 }, { setupCode });
   return { ...site, app, errors, close: async () => { await app.close(); await site.vaults.close(); site.accounts.close(); } };
 }

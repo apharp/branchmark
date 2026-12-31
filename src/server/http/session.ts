@@ -1,6 +1,8 @@
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { z } from "zod";
+import { createHash, timingSafeEqual } from "node:crypto";
 import { SESSION_MS, type Accounts, type User } from "../auth/accounts.ts";
+import { VaultError } from "../errors.ts";
 import { input } from "./input.ts";
 
 declare module "fastify" {
@@ -15,7 +17,7 @@ export const userOf = (request: FastifyRequest) => request.user!;
  * Username and password sign-in. This is the only file that knows how people sign in to the web app,
  * so another provider can be added here later. Everything else only sees `userOf(request)`.
  */
-export function registerSignIn(api: FastifyInstance, origin: string, accounts: Accounts, attemptsPerMinute: number) {
+export function registerSignIn(api: FastifyInstance, origin: string, accounts: Accounts, attemptsPerMinute: number, setupCode: string | null) {
   const secure = origin.startsWith("https:");
   // Browsers accept a __Host- cookie only over HTTPS and never share it with other subdomains.
   const name = secure ? "__Host-branchmark" : "branchmark";
@@ -46,6 +48,20 @@ export function registerSignIn(api: FastifyInstance, origin: string, accounts: A
     reply.header("Set-Cookie", cookie(found.session, SESSION_MS / 1000));
     return { user: about(found.user) };
   });
+  /** Whether the first user still has to be created. */
+  const setup = () => ({ needed: accounts.users().length === 0, code: setupCode !== null });
+  api.get("/setup", { config: { public: true } }, async () => setup());
+  api.post("/setup", { config: { public: true, rateLimit: { max: attemptsPerMinute, timeWindow: 60_000 } } }, async (request, reply) => {
+    const { username, password, code } = input(z.strictObject({ username: z.string().max(200), password: z.string().max(4096), code: z.string().max(200).default("") }), request.body);
+    if (!setup().needed) throw new VaultError("ALREADY_EXISTS", "Branchmark is already set up. Sign in instead.");
+    if (setupCode !== null && !timingSafeEqual(digest(code.trim().toLowerCase()), digest(setupCode)))
+      throw new VaultError("PERMISSION_DENIED", "That setup code is not right. The server prints it when it starts.");
+    const attempt = turn.then(() => accounts.createUser(username, password, { first: true }));
+    turn = attempt.catch(() => {});
+    await attempt;
+    const { user, session } = (await accounts.signIn(username, password))!;
+    return reply.header("Set-Cookie", cookie(session, SESSION_MS / 1000)).code(201).send({ user: about(user) });
+  });
   api.get("/session", async (request) => ({ user: about(userOf(request)) }));
   api.delete("/session", async (request, reply) => {
     accounts.signOut(request.session!);
@@ -53,4 +69,5 @@ export function registerSignIn(api: FastifyInstance, origin: string, accounts: A
   });
 }
 
-const about = ({ id, username }: User) => ({ id, username });
+const about = ({ id, username, admin }: User) => ({ id, username, admin });
+const digest = (text: string) => createHash("sha256").update(text).digest();
