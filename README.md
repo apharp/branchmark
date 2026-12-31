@@ -71,6 +71,7 @@ Branchmark sends nothing to a Git server unless you [set up a copy in a private 
 - [Connect AI apps](docs/ai-apps.md): API tokens, Claude Code, Claude, Codex and the OpenAI API, and why ChatGPT cannot connect yet
 - [Edit notes in other programs](docs/outside-edits.md): what happens to changes made in Obsidian, an editor or a sync tool
 - [Running Branchmark](docs/running.md): HTTPS, users and sharing, single sign-on, Git copies, backup and restore, upgrades, recovery and known limits
+- [Roadmap](docs/roadmap.md): ideas for the next version
 - [Requirements](docs/architecture-v0.3.md) and [decisions](docs/decisions.md): how it was designed
 
 ## Develop
@@ -109,5 +110,6 @@ Tests create temporary vaults and never touch your notes.
 | `docs/ai-apps.md` | Connecting AI apps |
 | `docs/outside-edits.md` | How changes by other programs are handled |
 | `docs/running.md` | Setup, backup, upgrade, recovery and limits |
+| `docs/roadmap.md` | Ideas for the next version |
 | `docs/architecture-v0.3.md` | Original requirements |
 | `docs/decisions.md` | What changed since, and test results |
