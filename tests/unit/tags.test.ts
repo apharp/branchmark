@@ -22,6 +22,11 @@ describe("tags", () => {
     expect(tags("---\ntitle: tags\n---\n")).toEqual([]);
   });
 
+  it("ignores endless ones, which would hold up the server", () => {
+    const long = "a/".repeat(500_000);
+    expect(tags(`---\ntags: [${"b/".repeat(200)}]\n---\n#${long} #ok`)).toEqual(["ok"]);
+  });
+
   it("changes nothing about links", () => {
     expect(findLinks("#a [[Note]] #b [x](y.md)").map((l) => l.path)).toEqual(["Note", "y.md"]);
   });

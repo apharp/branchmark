@@ -26,6 +26,8 @@ const CODE = new Set(["codeText", "codeFenced", "codeIndented"]);
 /** What a note's text connects it to. Tags are as written, without `#`. */
 export interface Connections { links: NoteLink[]; tags: string[] }
 
+/** Longer ones are not tags anyone made on purpose, and listing every part of them would take long. */
+const MAX_TAG = 200;
 /** Longer properties are not read for tags, because parsing them takes long. */
 const MAX_YAML = 100_000;
 const FRONTMATTER = /^---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/;
@@ -35,7 +37,7 @@ export function propertyTags(text: string): string[] {
   if (!yaml || yaml.length > MAX_YAML || !/^tags?[ \t]*:/im.test(yaml)) return [];
   try {
     const { tags, tag } = (parseYaml(yaml, { logLevel: "silent" }) ?? {}) as { tags?: unknown; tag?: unknown };
-    return [tags, tag].flat().filter((t) => typeof t === "string" || typeof t === "number").flatMap((t) => String(t).split(/[\s,]+/)).map(cleanTag).filter(Boolean);
+    return [tags, tag].flat().filter((t) => typeof t === "string" || typeof t === "number").flatMap((t) => String(t).split(/[\s,]+/)).map(cleanTag).filter((t) => t && t.length <= MAX_TAG);
   } catch { return []; }
 }
 
@@ -57,7 +59,7 @@ export function findConnections(text: string): Connections {
     if (phase !== "enter") continue;
     const [start, end] = [token.start.offset, token.end.offset];
     if (CODE.has(token.type)) code.push([start, end]);
-    else if (token.type === "hashTag") inline.push({ at: start, tag: cleanTag(text.slice(start, end)) });
+    else if (token.type === "hashTag" && end - start <= MAX_TAG) inline.push({ at: start, tag: cleanTag(text.slice(start, end)) });
     else if ((token.type as string) === "yaml") {
       // Only a whole quoted value is a link, as in Obsidian.
       for (const m of text.slice(start, end).matchAll(/(?<=^[^#\n]*?[\s,[])(["'])\[\[((?:(?!\[\[|\]\]|["'\\])[^\r\n])+)\]\]\1(?=[ \t]*(?:[\r\n,\]#]|$))/gm)) wiki("property", start + m.index + 1, start + m.index + 3, start + m.index + 3 + m[2]!.length);
