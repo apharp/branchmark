@@ -10,7 +10,8 @@ export interface HistoryEntry extends Version {
   previous: Version | null;
   time: string;
   author: string;
-  source: "web" | "mcp" | "system" | "external";
+  /** "outside" was recorded by Branchmark for another program; "external" was committed by another Git tool. */
+  source: "web" | "mcp" | "system" | "outside" | "external";
   userId: string | null;
   summary: string;
   /** True when a move was made outside Branchmark and Git only guessed it from similar content. */
@@ -69,7 +70,8 @@ async function otherEnd(git: Git, row: Row, path: string): Promise<{ path: strin
       if (blob && blob === await git.blobAt(row.commit, now)) return { path: other!, guessed: false };
     }
   }
-  if (trailers(row.message).has("Request")) return null; // Branchmark records its own moves
+  const known = trailers(row.message);
+  if (known.has("Request") && known.get("Operation") !== "record") return null; // Branchmark names its own moves
   const { stdout } = await git.raw(["diff-tree", "-r", "-z", "-M", "--diff-filter=R", "--name-status", row.parent, row.commit]);
   const parts = stdout.toString().split("\0");
   for (let i = 0; i + 2 < parts.length; i += 3) {
@@ -97,7 +99,7 @@ export async function history(git: Git, path: string, limit: number): Promise<{ 
         commit: row.commit, path, time: row.time, author: row.author, summary: row.message.split("\n")[0]!,
         action: other ? "moved" : row.status === "D" ? "deleted" : found.get("Operation") === "restore" ? "restored" : row.status === "A" ? "created" : "edited",
         previous: row.parent && (row.status !== "A" || other) ? { commit: row.parent, path: other?.path ?? path } : null,
-        source: source === "web" || source === "mcp" || source === "system" ? source : "external",
+        source: source === "web" || source === "mcp" || source === "system" || source === "outside" ? source : "external",
         userId: found.get("User") ?? null, guessed: other?.guessed ?? false,
       });
       if (other) { from = row.parent; path = other.path; continue walk; }

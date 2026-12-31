@@ -51,6 +51,21 @@ export class Vaults {
     return { id, name: clean, folder, ownerId, access: "edit" };
   }
 
+  /** Keeps recording outside changes in every vault opened so far. Returns a function that stops it. */
+  watch(everyMs = 5_000, report: (vaultId: string, error: unknown) => void = () => {}) {
+    let timer: NodeJS.Timeout | undefined;
+    let stopped = false;
+    const pass = async () => {
+      for (const [id, vault] of [...this.#open]) {
+        if (stopped) return;
+        await vault.then((v) => v.recordOutside()).catch((error) => report(id, error)); // one bad vault must not stop the others
+      }
+      if (!stopped) timer = setTimeout(pass, everyMs);
+    };
+    timer = setTimeout(pass, everyMs);
+    return () => { stopped = true; clearTimeout(timer); };
+  }
+
   open(caller: Caller, vaultId: string, need: "edit"): Promise<Vault>;
   open(caller: Caller, vaultId: string, need: Access): Promise<ReadableVault>;
   async open(caller: Caller, vaultId: string, need: Access): Promise<Vault> {

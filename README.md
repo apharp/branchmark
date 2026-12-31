@@ -2,7 +2,7 @@
 
 A self-hosted Markdown workspace. Notes stay ordinary files in ordinary folders, every save is a Git commit, and AI clients can read and edit them through MCP.
 
-**Status:** the storage library works and is tested: saving, folders, moving, trash, history and restore, plus user accounts, private vaults and a one-tool MCP server. There is no app to open yet.
+**Status:** the storage library works and is tested: saving, folders, moving, trash, history, restore and recording changes made by other programs, plus user accounts, private vaults and a one-tool MCP server. There is no app to open yet.
 
 ## Develop
 

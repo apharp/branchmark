@@ -15,7 +15,7 @@ export async function flush(path: string) {
   try { await handle.sync(); } finally { await handle.close(); }
 }
 
-async function hashFile(file: string, size: number) {
+export async function hashFile(file: string, size: number) {
   const hash = createHash("sha1").update(`blob ${size}\0`);
   for await (const chunk of createReadStream(file)) hash.update(chunk as Buffer);
   return hash.digest("hex");

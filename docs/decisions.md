@@ -21,6 +21,7 @@ Interface mock-up: https://claude.ai/artifact/NgLF3NMiLR2pnqGkdcLp1E
 | 11 | Passwords are stored only as salted Argon2id hashes in the state folder, never in the vault, Git, the compose file or logs. An administrator sets or resets them with a server command that uses a hidden prompt. Login code stays separate from the rest of the app, so version 2 can add a provider. *Proposed; Andy has not confirmed the details.* | Keeps credentials away from notes, history, search and MCP. |
 | 12 | Vaults are private by default: each has one owner, and a user can own several. Shared vaults come later, by giving a vault more members. Replaces the single-vault assumption in v0.3. | Andy's choice, December 30, 2026. There will be one user at first, who may want frontier and local models to reach different sets of documents. |
 | 13 | Version 1 includes the groundwork for 12: a vault membership list with read or edit access, permanent user and vault IDs, a vault named and access checked on every request, API tokens tied to one user and one vault, and separate note and state folders per vault. The web app can switch between a user's vaults. Access applies to whole vaults, not folders. *Proposed; Andy asked for a recommendation.* | Hard to add later. A vault shares one Git history, so hiding one folder is not reliable. |
+| 14 | Changes made by other programs are recorded automatically once a file has been unchanged for 10 seconds, as commits marked "outside". Deletions, and more than 20 changes at once, wait for a person. Replaces the rule in v0.3 §5.2 and T08 that every outside change needs approval. *Proposed; Andy has not confirmed it.* | Approving every edit blocks each note until someone acts. Recorded changes can still be compared and undone. |
 
 ## How moving, trash and history work
 
@@ -31,7 +32,16 @@ Interface mock-up: https://claude.ai/artifact/NgLF3NMiLR2pnqGkdcLp1E
 - Names that differ only by capitals or accents count as the same name, because Macs and Linux disagree about them.
 - History follows moves that Branchmark recorded. For moves made elsewhere, Git guesses, and the entry is marked `guessed`.
 - Folders that contain another Git repository cannot be moved or trashed.
-- Not built yet: reviewing and checkpointing changes made outside Branchmark (rest of package 1.7), emptying the trash, and link warnings when moving.
+- Not built yet: emptying the trash, and link warnings when moving.
+
+## How outside changes work
+
+- `Vaults.watch()` checks every open vault every 5 seconds. The app must start it; nothing does yet.
+- A scan compares names and content with the last commit. Changed or added notes and changed tracked files are recorded without touching the files. Ignored files, new files that are not notes, and other repositories inside the vault are left alone.
+- The same content under a new name is recorded as a rename. If several notes match, it is not guessed: the new notes are recorded and the missing ones wait as deletions.
+- Deletions, batches over 20, and changes to hidden tracked files wait for `acceptOutside()`, which records exactly what was reviewed. `undoOutsideDeletion()` puts a deleted file back. A tracked file replaced by a link can only be fixed on disk.
+- Nothing is recorded while another Git tool is partway through a merge, rebase or similar.
+- A changed note still refuses saves (`REPO_DIRTY`) until its outside change is recorded.
 
 ## Results from the first milestone
 

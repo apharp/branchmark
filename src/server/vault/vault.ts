@@ -4,12 +4,13 @@ import { basename, dirname, join } from "node:path";
 import { VaultError } from "../errors.ts";
 import { Git, blobId, type GitFile } from "../git/git.ts";
 import { compare, history, readVersion, type Version } from "./history.ts";
+import { MANY, OutsideScanner, SETTLE_MS, changeKey, visible, type HeldChange, type OutsideChange } from "./outside.ts";
 import { isHidden, isNote, locate, type Kind } from "./paths.ts";
 import { Trash, type TrashItem } from "./trash.ts";
 import { flush, sameTree, snapshot, treeRevision, type Snapshot } from "./tree.ts";
 
 export interface Actor {
-  kind: "web" | "mcp" | "system";
+  kind: "web" | "mcp" | "system" | "outside";
   name: string;
   /** Permanent user id, so history still identifies people after a username changes. */
   userId?: string;
@@ -40,9 +41,9 @@ interface SaveEntry {
   id: string; path: string; branch: string; parent: string; commit: string; blob: string;
   oldRevision: string | null; newRevision: string; temp: string;
 }
-/** A move, trash or restore: one rename on disk plus at most one commit. */
+/** A move, trash or restore: one rename on disk plus at most one commit. A record only commits what is already on disk. */
 interface ItemEntry {
-  id: string; action: "move" | "trash" | "restore"; kind: Kind; branch: string; parent: string; commit: string | null;
+  id: string; action: "move" | "trash" | "restore" | "record"; kind: Kind; branch: string; parent: string; commit: string | null;
   /** Vault paths. Trash moves the item to a hidden name first, and restore builds it at one. */
   from: string; to: string;
   /** Identifies the item after its rename. Null for restore, which has not built it yet. */
@@ -81,6 +82,9 @@ export class Vault {
   #pending: string;
   #work: string;
   #trash: Trash;
+  #scanner: OutsideScanner;
+  /** When each outside change was first seen in its present state. */
+  #firstSeen = new Map<string, number>();
   #tail: Promise<unknown> = Promise.resolve();
   #onStep: (step: Step) => void | Promise<void>;
 
@@ -90,6 +94,7 @@ export class Vault {
     this.#pending = join(state, "pending");
     this.#work = join(state, "work");
     this.#trash = new Trash(state);
+    this.#scanner = new OutsideScanner(this.git);
     this.#onStep = onStep;
   }
 
@@ -137,6 +142,96 @@ export class Vault {
 
   async listTrash() {
     return (await this.#trash.list()).map(({ tree, tracked, ...item }) => ({ ...item, files: tree.files.length }));
+  }
+
+  /** Changes made by other programs: those about to be recorded, and those that need a person. */
+  listOutside() {
+    return this.#exclusive(async () => {
+      const { ready, waiting, held } = await this.#sortOutside((await this.#head()).parent, Date.now());
+      return { waiting: [...ready, ...waiting], held };
+    });
+  }
+
+  /** Records settled outside changes as one commit. Deletions and large batches wait for acceptOutside(). */
+  recordOutside(now = Date.now()): Promise<{ commit: string | null; recorded: OutsideChange[]; held: HeldChange[] }> {
+    return this.#exclusive(async () => {
+      const head = await this.#head();
+      const { ready, held } = await this.#sortOutside(head.parent, now);
+      if (!ready.length || await this.#scanner.busy()) return { commit: null, recorded: [], held };
+      return { commit: await this.#record(head, ready, { kind: "outside", name: "Another program" }, randomUUID()), recorded: ready, held };
+    });
+  }
+
+  /** Records outside changes a person has reviewed, exactly as they were listed. */
+  acceptOutside({ changes, actor, requestId = randomUUID() }: Request & { changes: OutsideChange[] }): Promise<{ commit: string }> {
+    return this.#exclusive(async () => {
+      if (await this.#scanner.busy()) throw new VaultError("PRECONDITION_FAILED", "Another Git tool is partway through a change. Finish that first.");
+      const head = await this.#head();
+      const current = new Map((await this.#scanner.scan(head.parent)).changes.map((c) => [changeKey(c), c]));
+      const chosen = [...new Set(changes.map(changeKey))].map((key) => current.get(key));
+      if (!chosen.length || !chosen.every((c) => c !== undefined))
+        throw new VaultError("REVISION_CONFLICT", "These changes are no longer the same. Look at them again first.");
+      return { commit: await this.#record(head, chosen, { ...actor, kind: "outside" }, requestId) };
+    });
+  }
+
+  /** Puts back a file another program deleted, as it was in the last commit. Never replaces anything. */
+  undoOutsideDeletion(path: string): Promise<void> {
+    return this.#exclusive(async () => {
+      const { parent } = await this.#head();
+      const lost = (await this.#scanner.scan(parent)).changes.some((c) => c.change === "deleted" && c.path === path);
+      const tracked = lost ? (await this.git.files(parent, path)).find((f) => f.path === path) : undefined;
+      if (!tracked || tracked.mode === "120000") throw new VaultError("NOT_FOUND", "There is no deleted file at that path.");
+      const folder = parentOf(path);
+      if (folder && visible(folder)) await locate(this.root, folder, "folder"); // refuses links on the way
+      const file = join(this.root, path);
+      const temp = join(this.root, sibling(path, `.branchmark-${randomUUID()}.tmp`));
+      await mkdir(dirname(file), { recursive: true });
+      try {
+        await writeDurably(temp, (await this.git.raw(["cat-file", "blob", tracked.blob])).stdout, tracked.mode === "100755" ? 0o755 : 0o644);
+        await link(temp, file).catch((e: NodeJS.ErrnoException) => { throw e.code === "EEXIST" ? alreadyThere() : e; });
+      } finally {
+        await rm(temp, { force: true });
+      }
+      await flush(dirname(file));
+    });
+  }
+
+  async #sortOutside(commit: string, now: number) {
+    const { changes, unsupported } = await this.#scanner.scan(commit);
+    this.#firstSeen = new Map(changes.map((c) => [changeKey(c), this.#firstSeen.get(changeKey(c)) ?? now]));
+    const hold = (list: OutsideChange[], reason: HeldChange["reason"]) => list.map((c): HeldChange => ({ ...c, reason }));
+    const kept = changes.filter((c) => c.change !== "deleted");
+    const shown = kept.filter((c) => visible(c.path) && (c.from === null || visible(c.from)));
+    const held = [...hold(unsupported, "unsupported"), ...hold(changes.filter((c) => c.change === "deleted"), "deleted"),
+      ...hold(kept.filter((c) => !shown.includes(c)), "hidden")];
+    if (shown.length > MANY) return { ready: [], waiting: [], held: [...held, ...hold(shown, "many")] };
+    const settled = (c: OutsideChange) => now - this.#firstSeen.get(changeKey(c))! >= SETTLE_MS;
+    return { ready: shown.filter(settled), waiting: shown.filter((c) => !settled(c)), held };
+  }
+
+  /** Commits changes that are already on disk, without touching the files. */
+  async #record({ branch, parent }: { branch: string; parent: string }, list: OutsideChange[], actor: Actor, requestId: string) {
+    const modes = new Map((await this.git.files(parent)).map((f) => [f.path, f.mode]));
+    for (let i = 0; i < list.length; i += 8)
+      await Promise.all(list.slice(i, i + 8).filter((c) => c.blob !== null).map(async (c) => {
+        const bytes = await readOrNull(join(this.root, c.path));
+        if (!bytes || blobId(bytes) !== c.blob) throw new VaultError("REVISION_CONFLICT", "A file is still changing. Try again.");
+        await this.git.raw(["hash-object", "-w", "--no-filters", "--stdin"], { input: bytes });
+      }));
+    const changes = list.flatMap((c): Change[] => [
+      ...(c.from === null ? [] : [{ path: c.from, blob: null }]),
+      c.blob === null ? { path: c.path, blob: null } : { path: c.path, mode: modes.get(c.from ?? c.path) ?? "100644", blob: c.blob },
+    ]);
+    const [only] = list;
+    const summary = list.length > 1 ? `${list.length} changes` : `${only!.change} ${only!.from === null ? "" : `${only!.from} to `}${only!.path}`;
+    const commit = await this.#buildCommit(parent, changes, actor, requestId, { operation: "record", summary });
+    await this.#onStep("objects");
+    const entry: ItemEntry = { id: randomUUID(), action: "record", kind: "note", branch, parent, commit, from: "", to: "", inode: null, trash: null, paths: changes.map((c) => c.path) };
+    await this.#writeJournal(entry);
+    await this.#onStep("journal");
+    await this.#finish(entry);
+    return commit;
   }
 
   save(request: SaveRequest): Promise<SaveResult> {
@@ -245,7 +340,7 @@ export class Vault {
     const onDisk = new Map(tree.files.map((f) => [f.path ? `${path}/${f.path}` : path, f]));
     const changed = files.filter((f) => onDisk.get(f.path)?.blob !== f.blob || (onDisk.get(f.path)?.type === "link") !== (f.mode === "120000"));
     if (changed.length)
-      throw new VaultError("REPO_DIRTY", "Something here was changed outside Branchmark. Review and checkpoint it first.", { paths: changed.map((f) => f.path) });
+      throw new VaultError("REPO_DIRTY", "Something here was changed outside Branchmark. It is recorded once it stops changing, or when you accept it.", { paths: changed.map((f) => f.path) });
     const tracked: Record<string, string> = Object.fromEntries(files.map((f) => [f.path.slice(path.length + 1), f.mode]));
     return { file, inode, tree, revision, files, tracked, ...head };
   }
@@ -258,7 +353,7 @@ export class Vault {
     if (clash !== null && clash !== self)
       throw new VaultError("ALREADY_EXISTS", "A name there differs only by capitals or accents.", { path: clash });
     if ((await this.git.files("HEAD", path)).length)
-      throw new VaultError("REPO_DIRTY", "Something at that path was removed outside Branchmark. Review and checkpoint it first.");
+      throw new VaultError("REPO_DIRTY", "Something at that path was removed outside Branchmark. It is recorded once it stops changing, or when you accept it.");
     return file;
   }
 
@@ -337,6 +432,7 @@ export class Vault {
     const head = await this.git.text(["rev-parse", "--verify", `${entry.branch}^{commit}`]);
     if (entry.commit ? await this.git.isAncestor(entry.commit, head) : entry.action === "trash" && await this.#trash.has(entry.id))
       return this.#close(entry);
+    if (entry.action === "record") return this.#cancel(entry); // the files are untouched, so the next scan finds them again
     const [from, to] = [await this.#find(entry.from), await this.#find(entry.to)];
     const linked = from !== null && to !== null && from.ino === to.ino;
     // With both gone, the staged copies are the last ones, so finish the deletion instead of dropping them.
@@ -361,7 +457,7 @@ export class Vault {
     if (oldRevision === newRevision) return { changed: false, revision: newRevision, commit: parent };
     const tracked = (await this.git.files(parent, path)).find((f) => f.path === path);
     if ((tracked?.blob ?? null) !== (before && blobId(before)))
-      throw new VaultError("REPO_DIRTY", "This note was changed outside Branchmark. Review and checkpoint it first.");
+      throw new VaultError("REPO_DIRTY", "This note was changed outside Branchmark. It is recorded once it stops changing, or when you accept it.");
 
     // Everything Git needs is stored before the note is touched.
     const blob = await this.git.text(["hash-object", "-w", "--no-filters", "--stdin"], { input: bytes });
