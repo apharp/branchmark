@@ -85,6 +85,17 @@ describe("signing in", () => {
     expect((await andy.call("GET", "/vaults")).body.vaults).toHaveLength(1);
   });
 
+  it("counts refused requests and pages too, and whole IPv6 networks as one visitor", async () => {
+    const small = await makeServer({ all: 5, signIn: 3 });
+    const codes = async (count: number, ask: (i: number) => object) => { const all = []; for (let i = 0; i < count; i++) all.push((await small.app.inject({ headers: { host: HOST }, ...ask(i) })).statusCode); return all; };
+    expect(await codes(6, () => ({ method: "POST", url: "/mcp", payload: {}, remoteAddress: "192.0.2.1" }))).toEqual([401, 401, 401, 401, 401, 429]);
+    expect(await codes(6, () => ({ url: "/api/vaults", remoteAddress: "192.0.2.2" }))).toEqual([401, 401, 401, 401, 401, 429]);
+    expect(await codes(6, () => ({ url: "/nowhere", remoteAddress: "192.0.2.3" }))).toEqual([404, 404, 404, 404, 404, 429]);
+    expect((await codes(8, () => ({ url: "/healthz", remoteAddress: "192.0.2.3" }))).every((code) => code === 200)).toBe(true);
+    expect(await codes(4, (i) => ({ method: "POST", url: "/api/session", remoteAddress: `2001:db8:1:${i}::1`, headers: { host: HOST, origin: ORIGIN }, payload: { username: "x", password: "y" } }))).toEqual([401, 401, 401, 429]);
+    await small.close();
+  });
+
   it("keeps strangers from filling the sign-in queue or the memory", async () => {
     const { app, close } = await makeServer();
     const post = (payload: object) => app.inject({ method: "POST", url: "/api/session", headers: { origin: ORIGIN, host: "notes.example.com" }, payload });

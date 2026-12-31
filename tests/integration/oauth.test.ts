@@ -187,6 +187,23 @@ describe("tokens", () => {
     expect(accounts.refresh(third.refresh, ID, at(2 * 3_600_000))).toBeNull();
   });
 
+  it("ends the connection when a copy made at once is used next to the original", async () => {
+    const at = (ms: number) => Date.now() + ms;
+    const first = await connect();
+    const app = accounts.refresh(first.refresh_token, ID, at(0))!;
+    const copy = accounts.refresh(first.refresh_token, ID, at(30_000))!;
+    const next = accounts.refresh(app.refresh, ID, at(3_600_000))!;
+    expect(accounts.findGrant(`Bearer ${next.access}`, at(3_600_000))).not.toBeNull();
+    expect(accounts.refresh(copy.refresh, ID, at(3_700_000))).toBeNull();
+    expect(accounts.findGrant(`Bearer ${next.access}`, at(3_700_000))).toBeNull();
+    // An app that lost an answer goes on with the second one for as long as it likes.
+    const lost = await connect();
+    accounts.refresh(lost.refresh_token, ID, at(0));
+    let kept = accounts.refresh(lost.refresh_token, ID, at(5_000))!;
+    for (let hour = 1; hour < 5; hour++) kept = accounts.refresh(kept.refresh, ID, at(hour * 3_600_000))!;
+    expect(accounts.findGrant(`Bearer ${kept.access}`, at(4 * 3_600_000))).not.toBeNull();
+  });
+
   it("stops at the end the person chose, when the app stays away, and with the person's access", async () => {
     const DAY = 86_400_000;
     const short = await connect({ days: 1 });
