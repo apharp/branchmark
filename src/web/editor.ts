@@ -10,6 +10,7 @@ import { classHighlighter } from "@lezer/highlight";
 import { startCompletion } from "@codemirror/autocomplete";
 import { tags } from "@lezer/highlight";
 import type { MarkdownConfig } from "@lezer/markdown";
+import { tagEnd } from "../shared/tags.ts";
 import { wikiEnd } from "../shared/wiki.ts";
 import { linkCompletion } from "./complete.ts";
 import { livePreview, type Place } from "./live.tsx";
@@ -22,6 +23,16 @@ const wikiLinks: MarkdownConfig = {
     if (next !== 91 && next !== 33) return -1;
     const end = wikiEnd(cx.text, pos - cx.offset);
     return end < 0 ? -1 : cx.addElement(cx.elt("WikiLink", pos, end + cx.offset));
+  } }],
+};
+
+/** Teaches the editor `#tags`. */
+const hashTags: MarkdownConfig = {
+  defineNodes: [{ name: "HashTag", style: tags.link }],
+  parseInline: [{ name: "HashTag", parse(cx, next, pos) {
+    if (next !== 35) return -1;
+    const end = tagEnd(cx.text, pos - cx.offset);
+    return end < 0 ? -1 : cx.addElement(cx.elt("HashTag", pos, end + cx.offset));
   } }],
 };
 
@@ -90,7 +101,7 @@ export function makeEditor({ parent, doc, readOnly, label, live, place, addFile,
     look.of(looks(live)), uploads(addFile), ...(readOnly ? [] : [linkCompletion(place.vault, place.path)]), history(), drawSelection(), EditorView.lineWrapping, search({ top: true }),
     EditorState.allowMultipleSelections.of(true), EditorState.readOnly.of(readOnly), EditorView.editable.of(!readOnly),
     EditorView.contentAttributes.of({ "aria-label": label, spellcheck: "true" }),
-    yamlFrontmatter({ content: markdown({ base: markdownLanguage, codeLanguages: languages, extensions: [wikiLinks] }) }), syntaxHighlighting(classHighlighter),
+    yamlFrontmatter({ content: markdown({ base: markdownLanguage, codeLanguages: languages, extensions: [wikiLinks, hashTags] }) }), syntaxHighlighting(classHighlighter),
     keymap.of([
       { key: "Mod-s", preventDefault: true, run: () => { onSave(); return true; } },
       { key: "Mod-b", run: wrap("**") }, { key: "Mod-i", run: wrap("*") }, { key: "Mod-Shift-k", run: addLink },

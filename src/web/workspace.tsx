@@ -9,9 +9,10 @@ import { NotePage, type Mode } from "./note.tsx";
 import { Outside, Page, TrashPage, type Held } from "./pages.tsx";
 import { RecentPage } from "./recent.tsx";
 import { Settings } from "./settings.tsx";
-import { ancestors, fileUrl, folderUrl, isInside, join, nameOf, navigate, noteUrl, parentOf, settingsUrl, title, type Route } from "./paths.ts";
+import { ancestors, fileUrl, folderUrl, isInside, join, nameOf, navigate, noteUrl, parentOf, settingsUrl, tagUrl, title, type Route } from "./paths.ts";
 import { Search } from "./search.tsx";
 import { NoteSession, draftKeys, draftPaths, moveDrafts, watchDrafts } from "./session.ts";
+import { TagsPage } from "./tags.tsx";
 import { Tree, type Item } from "./tree.tsx";
 import { Dialog, Icon, IconButton, Link, Menu, count, useMedia, useStored, type MenuAt } from "./ui.tsx";
 
@@ -249,6 +250,7 @@ export function Workspace({ site, vault, route: anyRoute, notice, noticed }: { s
     ...site.vaults.map((v) => ({ label: vaultLabel(v), checked: v.id === vault.id, go: () => navigate(folderUrl(v.id, "")) })),
     { label: "Add a vault", separated: true, go: () => navigate("/new") },
     { label: "Recent changes", separated: true, go: () => navigate(`/recent/${vault.id}`) },
+    { label: "Tags", go: () => navigate(tagUrl(vault.id)) },
     { label: "Broken links", go: () => navigate(`/links/${vault.id}`) },
     { label: "Trash", go: () => navigate(`/trash/${vault.id}`) },
     { label: "Settings", go: () => navigate(settingsUrl(vault.id)) },
@@ -304,6 +306,7 @@ export function Workspace({ site, vault, route: anyRoute, notice, noticed }: { s
           {route.page === "folder" && <FolderPage key={route.path} vault={vault} path={route.path} listing={listings.get(route.path)} missing={missing} canEdit={canEdit} newNote={newNote} newFolder={newFolder} onMenu={itemMenu} drag={drag} />}
           {route.page === "recent" && <RecentPage key={vault.id} vault={vault} userId={site.user.id} canEdit={canEdit} tick={tick} say={say} />}
           {route.page === "links" && <BrokenLinks vault={vault.id} tick={tick} page={(title, intro, children) => <Page title={title} intro={intro}>{children}</Page>} />}
+          {route.page === "tags" && <TagsPage key={route.tag} vault={vault.id} tag={route.tag} tick={tick} />}
           {route.page === "trash" && <TrashPage vault={vault} canEdit={canEdit} tick={tick} say={say} />}
           {route.page === "outside" && <Outside vault={vault} held={held} reload={loadHeld} say={say} />}
           {route.page === "settings" && <Settings site={site} vault={vault} section={route.section} say={say} signOut={() => void askSignOut()} />}

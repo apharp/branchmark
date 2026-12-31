@@ -44,6 +44,7 @@ Interface mock-up: https://claude.ai/artifact/NgLF3NMiLR2pnqGkdcLp1E
 | 32 | Undoing in Recent changes always adds a new commit. If later edits touch the same lines, it refuses. *Proposed.* | Nothing is ever lost by undoing. |
 | 33 | Only a vault's owner can empty its trash. The dialog names files that are lost for good, and says what stays in Git. *Proposed.* | Files Git ignores exist only in the trash. |
 | 34 | Each vault has a setting for outside edits, on by default. Off, nothing is checked every few seconds, and any outside change waits for a person. On again, waiting changes are recorded by the usual rules. *Details proposed.* | Andy asked for the setting. Waiting is safer than ignoring: no change is ever overwritten unseen. |
+| 35 | Tags come from a note's text and its `tags` property, by Obsidian's rules. A note with `#project/house` also counts for `#project`. Capitals do not matter. Renaming a tag everywhere comes later. *Proposed.* | Listing changes nothing. Renaming would rewrite many notes at once. |
 
 ## How backup works
 

@@ -1,6 +1,6 @@
 import { Worker } from "node:worker_threads";
 import { VaultError, type ErrorCode } from "../errors.ts";
-import type { NoteLink } from "../links/parse.ts";
+import type { Connections } from "../links/parse.ts";
 import type { Edited, Operation } from "./operations.ts";
 import type { outline } from "./sections.ts";
 
@@ -40,5 +40,5 @@ function run<T>(task: Task, limit: number): Promise<T> {
 export const applyBounded = (original: Uint8Array, operation: Operation, limit = LIMIT_MS) => run<Edited>({ kind: "apply", original, operation }, limit);
 /** The same as outline(), but limited in time. */
 export const outlineBounded = (text: string, limit = LIMIT_MS) => run<ReturnType<typeof outline>>({ kind: "outline", text }, limit);
-/** The links of several notes, limited in time together. */
-export const linksBounded = (texts: string[], limit = LIMIT_MS) => run<NoteLink[][]>({ kind: "links", texts }, limit);
+/** The links and tags of several notes, limited in time together. */
+export const linksBounded = (texts: string[], limit = LIMIT_MS) => run<Connections[]>({ kind: "links", texts }, limit);

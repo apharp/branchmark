@@ -157,6 +157,9 @@ export function registerVaultRoutes(api: FastifyInstance, accounts: Accounts, va
     vault.get("/links/back", async (request) => (await reader(request)).links.backlinks(input(z.strictObject({ path }), request.query).path));
     vault.get("/links/broken", async (request) => (await reader(request)).links.broken());
 
+    vault.get("/tags", async (request) => (await reader(request)).links.tags());
+    vault.get("/tags/notes", async (request) => ({ notes: await (await reader(request)).links.tagged(input(z.strictObject({ tag: z.string().max(1000) }), request.query).tag) }));
+
     const item = { path, kind, expected: revision };
     vault.post("/move", async (request) => (await writer(request)).move({ ...input(z.strictObject({ ...item, to: path, links: z.boolean().default(true) }), request.body), actor: actor(request) }));
     vault.post("/trash", async (request) => (await writer(request)).trash({ ...input(z.strictObject(item), request.body), actor: actor(request) }));

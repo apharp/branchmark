@@ -2,8 +2,8 @@ import { chmodSync, rmSync } from "node:fs";
 import { lstat, readFile, readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { parse } from "yaml";
 import { decodeNote } from "../edits/changeset.ts";
+import { propertyTags } from "../links/parse.ts";
 import { checkPath, isHidden, isNote } from "../vault/paths.ts";
 import { MAX_NOTE_BYTES, revisionOf, type VaultEvent } from "../vault/vault.ts";
 
@@ -27,8 +27,6 @@ const SCHEMA = `
 const WEIGHTS = "10.0, 3.0, 5.0, 5.0, 1.0"; // in column order
 /** Private characters that mark matches inside a snippet. Removed from indexed text. */
 const [OPEN, CLOSE] = ["\uE000", "\uE001"];
-/** Longer properties are not read for tags, because parsing them holds up the server. */
-const MAX_YAML = 100_000;
 /** How long to trust the index before comparing it with the disk again. Catches changes nothing reported. */
 const RECHECK_MS = 30_000;
 
@@ -197,7 +195,7 @@ export class SearchIndex {
     const revision = revisionOf(bytes);
     let body: string;
     try { body = decodeNote(bytes).text.replace(/[\uE000\uE001]/g, " "); } catch { return { ...empty, revision }; }
-    return { path, stamp, revision, body, tags: tagsOf(body), headings: [...body.matchAll(/^ {0,3}#{1,6}[ \t]+(.+)$/gm)].map((m) => m[1]).join("\n") };
+    return { path, stamp, revision, body, tags: propertyTags(body).join(" "), headings: [...body.matchAll(/^ {0,3}#{1,6}[ \t]+(.+)$/gm)].map((m) => m[1]).join("\n") };
   }
 }
 
@@ -211,15 +209,6 @@ export function matchExpression(query: string): string {
     .map(([all, phrase]) => ({ text: (phrase ?? all).replaceAll("\0", " "), prefix: phrase === undefined }))
     .filter(({ text }) => /[\p{L}\p{N}]/u.test(text))
     .map(({ text, prefix }) => `"${text}"${prefix ? "*" : ""}`).join(" ");
-}
-
-function tagsOf(text: string): string {
-  const yaml = /^---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/.exec(text)?.[1];
-  if (!yaml || yaml.length > MAX_YAML) return "";
-  try {
-    const { tags, tag } = (parse(yaml, { logLevel: "silent" }) ?? {}) as { tags?: unknown; tag?: unknown };
-    return [tags, tag].flat().filter((t) => typeof t === "string" || typeof t === "number").join(" ");
-  } catch { return ""; }
 }
 
 function marked(raw: string): { snippet: string; matches: [number, number][] } {

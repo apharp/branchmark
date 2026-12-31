@@ -9,7 +9,7 @@ import { Diagram } from "./diagram.tsx";
 import { readWiki } from "../shared/wiki.ts";
 import { isPicture } from "./files.ts";
 import { NO_NOTE, WikiLink, bookOf, wikiAddress } from "./links.tsx";
-import { destination } from "./paths.ts";
+import { destination, navigate, tagUrl } from "./paths.ts";
 import { Markdown, Picture, Properties, WikiPicture } from "./reader.tsx";
 
 /**
@@ -119,7 +119,7 @@ class PropertiesWidget extends Drawn {
   readonly at: Place;
   constructor(key: string, at: Place) { super(); this.key = key; this.at = at; }
   override eq(other: Drawn) { return super.eq(other) && (other as PropertiesWidget).at === this.at; }
-  content() { return <Properties text={this.key} link={(inner) => <WikiLink vault={this.at.vault} path={this.at.path} inner={inner} onHash={(hash) => this.at.follow(`#${hash}`)} onMissing={this.at.followWiki} />} />; }
+  content() { return <Properties vault={this.at.vault} text={this.key} link={(inner) => <WikiLink vault={this.at.vault} path={this.at.path} inner={inner} onHash={(hash) => this.at.follow(`#${hash}`)} onMissing={this.at.followWiki} />} />; }
   override click(_: HTMLElement, view: EditorView, at: number) { return view.state.doc.lineAt(at).to + 1; }
   override updateDOM() { return false; }
 }
@@ -410,6 +410,10 @@ function drawInline(view: EditorView): DecorationSet {
           if (!close && bar < 0) for (const { index } of inner.matchAll(/#/g)) put(inner.slice(0, index).trim() ? arrow : hide, start + index, start + index + 1);
           return false;
         }
+        case "HashTag": {
+          const url = tagUrl(at.vault, doc.sliceString(from + 1, to));
+          return put(Decoration.mark({ tagName: "a", class: `lp-link lp-tag ${near() ? "lp-open" : ""}`, attributes: { "data-href": url, "data-tag": "true", draggable: "false", href: url, title: "Show the notes with this tag" } }), from, to);
+        }
         case "URL": {
           if (/^(Link|Image|Autolink|LinkReference)$/.test(node.node.parent?.name ?? "")) return;
           const text = doc.sliceString(from, to);
@@ -500,7 +504,7 @@ const links = EditorView.domEventHandlers({
     if (!link) return false;
     event.preventDefault();
     const href = link.dataset.href!;
-    if (pressed?.dataset.href === href && view.state.selection.main.empty) { const at = view.state.facet(place); link.dataset.wiki ? at.followWiki(href) : at.follow(href); }
+    if (pressed?.dataset.href === href && view.state.selection.main.empty) { const at = view.state.facet(place); link.dataset.tag ? navigate(href) : link.dataset.wiki ? at.followWiki(href) : at.follow(href); }
     pressed = null;
     return true;
   },
@@ -512,6 +516,7 @@ const activate = (view: EditorView) => {
   for (const side of [-1, 1] as const)
     for (let node: SyntaxNode | null = syntaxTree(view.state).resolveInner(head, side); node; node = node.parent)
       if (node.name === "WikiLink") { const text = view.state.sliceDoc(node.from, node.to); view.state.facet(place).followWiki(text.slice(text.startsWith("!") ? 3 : 2, -2)); return true; }
+      else if (node.name === "HashTag") { navigate(tagUrl(view.state.facet(place).vault, view.state.sliceDoc(node.from + 1, node.to))); return true; }
       else if (node.name === "Link" || node.name === "Autolink") {
         const href = address(view.state, node);
         if (href !== null) { view.state.facet(place).follow(href); return true; }

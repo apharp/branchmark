@@ -116,3 +116,35 @@ test("broken links are listed, and emptying the trash says what is lost", async 
   await page.getByRole("listitem").filter({ hasText: "Moved Projects to the trash" }).getByRole("button", { name: "Undo" }).click();
   await expect.poll(() => { try { return app.disk("Projects/The Sacred Divide/Timeline.md"); } catch { return ""; } }).toContain("# Timeline");
 });
+
+test("browsing by tag, from a note and from the menu", async ({ app, page, vault }) => {
+  await vault.api("POST", `/vaults/${vault.id}/notes`, { path: "Roof.md", content: "---\ntags: [home]\n---\n\nFix it. #project/house [a #inner link](Mixed.md)\n\nend\n" });
+  await vault.api("POST", `/vaults/${vault.id}/notes`, { path: "Garden.md", content: "Plant. #project/garden\n" });
+  await page.goto(`${app.url}/v/${vault.id}/Roof.md`);
+  await editor(page).getByRole("link", { name: "#project/house" }).click();
+  await expect(page.getByRole("heading", { name: "#project/house" })).toBeVisible();
+  await expect(page.getByRole("region", { name: "Notes" }).getByRole("link")).toHaveText([/Roof/]);
+  await page.getByRole("navigation", { name: "Tags above this one" }).getByRole("link", { name: "project", exact: true }).click();
+  await expect(page.getByRole("region", { name: "Notes" }).getByRole("link")).toHaveText([/Garden/, /Roof/]);
+  await page.getByRole("list", { name: "Tags below this one" }).getByRole("link", { name: /garden/ }).click();
+  await page.getByRole("region", { name: "Notes" }).getByRole("link", { name: /Garden/ }).click();
+  await show(page, "Read");
+  await page.locator("article").getByRole("link", { name: "#project/garden" }).click();
+  await expect(page).toHaveURL(/\/tags\/[^/]+\/project\/garden$/);
+
+  await page.goto(`${app.url}/v/${vault.id}/Roof.md`);
+  await page.locator("article").getByRole("link", { name: "home" }).click();
+  await expect(page.getByRole("heading", { name: "#home" })).toBeVisible();
+  await page.getByRole("button", { name: "Vaults and settings" }).click();
+  await page.getByRole("menuitem", { name: "Tags" }).click();
+  await expect(page.getByRole("list", { name: "Tags" }).getByRole("link")).toHaveText([/#home/, /#inner/, /#project2 notes/, /garden/, /house/, /#reference/, /#world/]);
+  // Typing a tag does not change the note's text, and the tag's Markdown shows as it is.
+  await page.goto(`${app.url}/v/${vault.id}/Garden.md`);
+  await show(page, "Live");
+  await editor(page).click();
+  await page.keyboard.press("ControlOrMeta+End");
+  await page.keyboard.type("more #new-tag here");
+  await expect(editor(page).locator("a.lp-tag").last()).toHaveText("#new-tag");
+  await save(page);
+  await expect.poll(() => app.disk("Garden.md")).toBe("Plant. #project/garden\nmore #new-tag here");
+});

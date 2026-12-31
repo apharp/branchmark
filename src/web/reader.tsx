@@ -9,14 +9,17 @@ import { parse } from "yaml";
 import { Diagram } from "./diagram.tsx";
 import { readWiki } from "../shared/wiki.ts";
 import { isPicture, relativeLink } from "./files.ts";
+import { cleanTag } from "../shared/tags.ts";
 import { WikiLink, useLink } from "./links.tsx";
 import { remarkWiki } from "./wiki.ts";
 import { namedBy, placeOf, slugger } from "./headings.ts";
-import { destination } from "./paths.ts";
+import { destination, tagUrl } from "./paths.ts";
 import { Link } from "./ui.tsx";
 
 interface HtmlNode { type: string; tagName?: string; value?: string; properties?: Record<string, unknown>; children?: HtmlNode[]; position?: { start: { line: number } } }
 const textOf = (node: HtmlNode): string => node.value ?? node.children?.map(textOf).join("") ?? "";
+
+const flat = (node: HtmlNode): HtmlNode[] => (node.children ?? []).flatMap((c) => (c.tagName === "hash-tag" ? c.children ?? [] : [{ ...c, ...(c.children && { children: flat(c) }) }]));
 
 /** Prepares the page: ids that links use for headings, source lines for keeping one's place, and finished tasks. */
 function prepare() {
@@ -30,6 +33,8 @@ function prepare() {
         const finish = (all: HtmlNode[]): HtmlNode[] => all.map((c) => (c.tagName === "p" ? { ...c, children: finish(c.children ?? []) } : own(c) ? { type: "element", tagName: "span", properties: { className: ["done"] }, children: [c] } : c));
         node.children = finish(node.children);
       }
+      // A link cannot hold another one, so a tag inside a link is only text.
+      if (node.tagName === "a") node.children = flat(node);
       node.children?.forEach(visit);
     };
     visit(tree);
@@ -57,7 +62,7 @@ function Code({ code, language }: { code: string; language: string }) {
 
 const WHOLE = /^\[\[((?:(?!\[\[|\]\]).)+)\]\]$/;
 /** The block of settings at the top of a note. */
-export function Properties({ text, link }: { text: string; /** Draws a value that is a link to a note. */ link: (inner: string) => ReactNode }) {
+export function Properties({ vault, text, link }: { vault: string; text: string; /** Draws a value that is a link to a note. */ link: (inner: string) => ReactNode }) {
   const yaml = /^\uFEFF?---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/.exec(text)?.[1];
   if (!yaml) return null;
   let entries: [string, unknown][] | null = null;
@@ -69,7 +74,9 @@ export function Properties({ text, link }: { text: string; /** Draws a value tha
     return inner === undefined ? show(value) : link(inner);
   };
   const show = (value: unknown): string => (Array.isArray(value) ? value.map(show).join(", ") : value instanceof Date ? value.toISOString().slice(0, 10) : value && typeof value === "object" ? JSON.stringify(value) : String(value ?? ""));
-  return <dl className="properties">{entries.map(([key, value]) => <div key={key}><dt>{key}</dt><dd>{draw(value)}</dd></div>)}</dl>;
+  const tagsIn = (value: unknown) => [value].flat().filter((t) => typeof t === "string" || typeof t === "number").flatMap((t) => String(t).split(/[\s,]+/)).map(cleanTag).filter(Boolean)
+    .map((tag, i) => <Fragment key={i}>{i > 0 && ", "}<Link href={tagUrl(vault, tag)}>{tag}</Link></Fragment>);
+  return <dl className="properties">{entries.map(([key, value]) => <div key={key}><dt>{key}</dt><dd>{/^tags?$/i.test(key) ? tagsIn(value) : draw(value)}</dd></div>)}</dl>;
 }
 
 function scrollToHeading(top: HTMLElement | null, hash: string, text: string) {
@@ -111,6 +118,7 @@ export const Markdown = memo(function Markdown({ vault, path, text, onHash, onMi
       if (embed && isPicture(readWiki(inner).target)) return <WikiPicture vault={vault} path={path} inner={inner} />;
       return <WikiLink vault={vault} path={path} inner={inner} onHash={(hash) => go.current.onHash(hash)} onMissing={(it) => go.current.onMissing(it)} />;
     },
+    "hash-tag"({ node }: { node?: unknown }) { const { tag } = (node as HtmlNode).properties as { tag: string }; return <Link className="tag" href={tagUrl(vault, cleanTag(tag))}>#{tag}</Link>; },
     a({ href = "", children }) {
       const to = destination(vault, path, href);
       if (!to) return <span className="dead" title="This cannot be opened from here">{children}</span>;
@@ -138,7 +146,7 @@ export const Reader = memo(function Reader({ vault, path, text, hash, onMissing 
   useEffect(() => { if (hash) scrollToHeading(ref.current, hash, text); }, [hash, path]);
   return (
     <article ref={ref} className="prose">
-      <Properties text={text} link={(inner) => <WikiLink vault={vault} path={path} inner={inner} onHash={onHash} onMissing={onMissing} />} />
+      <Properties vault={vault} text={text} link={(inner) => <WikiLink vault={vault} path={path} inner={inner} onHash={onHash} onMissing={onMissing} />} />
       <Markdown vault={vault} path={path} text={text} onHash={onHash} onMissing={onMissing} />
     </article>
   );
