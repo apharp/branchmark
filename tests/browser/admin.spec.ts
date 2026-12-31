@@ -158,6 +158,12 @@ provided("signing in through a provider, after connecting it", async ({ app, pag
   await page.getByRole("menuitem", { name: "Sign out" }).click();
   await page.getByRole("button", { name: "Sign in with Pocket ID" }).click();
   await expect(page.getByRole("tree")).toBeVisible();
+  // An app that asks to be let in is not forgotten on the way to the provider and back.
+  await page.request.delete(`${app.url}/api/session`, { headers: { origin: app.url } });
+  await page.goto(`${app.url}/oauth/authorize?client_id=nobody&redirect_uri=x`);
+  await page.getByRole("button", { name: "Sign in with Pocket ID" }).click();
+  await expect(page.getByText("This app did not say who it is")).toBeVisible();
+  expect(new URL(page.url()).search).toBe("?client_id=nobody&redirect_uri=x");
   await page.goto(`${app.url}/settings/${vault.id}`);
   await page.getByRole("button", { name: "Disconnect" }).click();
   await page.getByRole("button", { name: "Sign out" }).click();

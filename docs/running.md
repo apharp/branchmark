@@ -106,7 +106,7 @@ Restoring only works into empty folders, so it cannot replace anything.
 4. Start it: `docker compose up -d`.
 
 - The backup is checked first. A damaged one is refused.
-- Everyone has to sign in again. API tokens work, including any you revoked after the backup was made, so look through them under Settings.
+- Everyone has to sign in again. API tokens work, including any you revoked after the backup was made, so look through them under Settings. AI apps that were connected by signing in may have to be connected again.
 - A folder you had opened in place comes back inside the vault folder. Its original address is not touched.
 
 To get back one note, use History, Recent changes or the trash in the app instead.

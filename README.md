@@ -2,7 +2,7 @@
 
 A self-hosted Markdown workspace. Notes stay ordinary files in ordinary folders, every save is a Git commit, and AI clients can read and edit them through MCP.
 
-**Status:** version 2.1. It has browsing, live preview editing, links between notes that work like Obsidian's, Mermaid diagrams, pictures and attachments, search, trash, history, a list of recent changes with undo, several users, shared vaults, sign-in through an OpenID Connect provider, copies to a private Git repository, backup and restore. AI clients can read and make small edits through MCP.
+**Status:** version 2.1. It has browsing, live preview editing, links between notes that work like Obsidian's, Mermaid diagrams, pictures and attachments, search, trash, history, a list of recent changes with undo, tags, templates and a daily note, several users, shared vaults, sign-in through an OpenID Connect provider, copies to a private Git repository, nightly backups and restore. AI clients can read, make small edits, and move or delete to the trash through MCP, if you let them.
 
 ## Quick start
 
@@ -43,7 +43,7 @@ branchmark/
     Work/
   vault/      Branchmark's own vaults. Do not put notes here yourself
   state/      accounts, API tokens and search
-  backup/     backups you make
+  backup/     backups, nightly or made by hand
 ```
 
 If your notes are already in one place on the server, you can set `NOTES_DIR` in `.env` to the folder that holds them instead of moving them, then run `docker compose up -d` again.
@@ -68,7 +68,7 @@ Branchmark sends nothing to a Git server unless you [set up a copy in a private 
 
 ## Documentation
 
-- [Connect AI apps](docs/ai-apps.md): API tokens, Claude Code, Claude, Codex and the OpenAI API, and why ChatGPT cannot connect yet
+- [Connect AI apps](docs/ai-apps.md): signing in or API tokens, for Claude Code, Claude, ChatGPT, Codex and the OpenAI API
 - [Edit notes in other programs](docs/outside-edits.md): what happens to changes made in Obsidian, an editor or a sync tool
 - [Running Branchmark](docs/running.md): HTTPS, users and sharing, single sign-on, Git copies, backup and restore, upgrades, recovery and known limits
 - [Roadmap](docs/roadmap.md): ideas for the next version

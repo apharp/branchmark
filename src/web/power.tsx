@@ -10,3 +10,6 @@ export function PowerChoice({ value, readOnly, onChange }: { value: Power; /** T
   );
   return <>{choice("read", "Read and search")}{choice("edit", "Read, create and edit", "Every edit is in the history and can be undone.")}{choice("files", "Also move and delete", "It can rename and move notes and folders, and put them in the trash. Only a person can empty the trash.")}</>;
 }
+
+/** How long an app may go on, as offered to a person. */
+export const DAYS: [string, number | null][] = [["30 days", 30], ["90 days", 90], ["1 year", 365], ["Never", null]];

@@ -51,10 +51,11 @@ export type Route =
   | { page: "trash" | "outside" | "recent" | "links"; vault: string }
   | { page: "tags"; vault: string; tag: string }
   | { page: "settings"; vault: string; section: string }
-  | { page: "new" } | { page: "home" };
+  | { page: "new" } | { page: "connect" } | { page: "home" };
 
 export function parseRoute(pathname: string): Route {
   if (pathname === "/new") return { page: "new" };
+  if (pathname === "/oauth/authorize") return { page: "connect" };
   const [, page, vault, rest = ""] = /^\/(v|trash|outside|recent|links|tags|settings)\/([^/]+)(?:\/(.*))?$/.exec(pathname) ?? [];
   if (!page || !vault) return { page: "home" };
   if (page === "settings") return { page, vault, section: rest };

@@ -1,16 +1,32 @@
 # Connect AI apps
 
-AI apps read and edit notes through MCP, a standard way to give an AI tools. Each app signs in with an API token that you make in Branchmark. There is no sign-in page for AI apps (OAuth), so apps that insist on one, such as ChatGPT, cannot connect yet.
+AI apps read and edit notes through MCP, a standard way to give an AI tools. The address is `https://notes.example.com/mcp`, with your own address in place of `notes.example.com`. There are two ways to let an app in:
 
-| App | Works? |
-| --- | --- |
-| Claude Code | Yes, tested |
-| Claude on the web, desktop and phones | Should work with a token, not tested |
-| Codex | Should work with a token, not tested |
-| The OpenAI API, from your own program | Should work with a token, not tested |
-| ChatGPT | [Not yet](#chatgpt) |
+- **Sign in (OAuth).** Give the app only the address. It opens a Branchmark page where you sign in and choose a vault, what the app may do, and for how long.
+- **An API token.** Make one in Branchmark and give it to the app. This is for apps and programs that cannot open a sign-in page.
 
-"Should work" means that the app's own documentation, read in December 2026, describes the kind of token Branchmark uses.
+| App | Sign in | API token |
+| --- | --- | --- |
+| Claude Code | Should work, not tested | Yes, tested |
+| Claude on the web, desktop and phones | Should work, not tested | Should work, not tested |
+| ChatGPT | Should work, not tested | No, ChatGPT has no place for one |
+| Codex | Not checked | Should work, not tested |
+| The OpenAI API, from your own program | No | Should work, not tested |
+
+"Should work" means that it follows the app's own documentation, read in December 2026. Signing in was tested with the official MCP client library, and Branchmark recognizes the descriptions that Claude, Claude Code and ChatGPT publish of themselves.
+
+## Sign in from an app
+
+1. Add an MCP server or custom connector in the app, with your address ending in `/mcp`. Leave out any client ID, secret or header.
+2. The app opens a Branchmark page. Sign in if it asks you to.
+3. Check who is asking. The page names the site that the app belongs to, such as `claude.ai` or `chatgpt.com`. Only go on if you started this yourself.
+4. Choose the vault, what the app may do, and when the connection ends (90 days unless you change it). Then choose **Allow**.
+
+The connection is listed under Settings, AI access, where you can end it at any time. For another vault, connect again.
+
+- The address in the app must start with exactly your `BASE_URL`. Another name from `ALLOWED_HOSTS` does not work for signing in.
+- Branchmark looks up who an app is on the app's own site, so the server needs to reach the internet.
+- Apps that can only register themselves with the server (Dynamic Client Registration) cannot sign in. Use a token for those.
 
 ## Make a token
 
@@ -21,12 +37,20 @@ AI apps read and edit notes through MCP, a standard way to give an AI tools. Eac
 
 Make one token for each app, so that you can revoke one without the others.
 
-Every app needs the same two things. Replace `notes.example.com` with your own address:
+Every app needs the same two things:
 
 - Address: `https://notes.example.com/mcp`
 - Header: `Authorization: Bearer <token>`
 
 ## Claude Code
+
+To sign in, add the address, then run `/mcp` in Claude Code and choose Branchmark:
+
+```bash
+claude mcp add --transport http branchmark https://notes.example.com/mcp
+```
+
+With a token:
 
 ```bash
 claude mcp add --transport http branchmark https://notes.example.com/mcp --header "Authorization: Bearer <token>"
@@ -38,7 +62,7 @@ This also works with `http://localhost:8080/mcp` when both run on one computer.
 
 Claude connects from Anthropic's servers, not from your device, so Branchmark must be reachable from the internet on port 443. An address that works only at home or on a VPN is not enough.
 
-Add a custom connector in Claude with the address above. Choose **API key** as the way to sign in, enter the token, and send it as **Authorization: Bearer**. If the window has **Request headers** instead, add `authorization` with the value `Bearer <token>`. On Team and Enterprise plans an owner adds the connector, and everyone who uses it shares that one token and what it can open.
+Add a custom connector in Claude with the address above. To sign in, leave the other settings as they are and choose **Connect**. To use a token instead, choose **API key** as the way to sign in, enter the token, and send it as **Authorization: Bearer**. If the window has **Request headers** instead, add `authorization` with the value `Bearer <token>`. On Team and Enterprise plans an owner adds the connector, and everyone who uses it shares that one token and what it can open.
 
 Claude's own steps: [Authenticate with request headers](https://claude.com/docs/connectors/custom/remote-mcp#authenticate-with-request-headers).
 
@@ -73,9 +97,9 @@ OpenAI's own steps: [MCP servers](https://developers.openai.com/api/docs/guides/
 
 ## ChatGPT
 
-**ChatGPT cannot connect to Branchmark yet.** For your own MCP server it offers OAuth or no authentication, and has no place for a token. Branchmark has no OAuth for AI apps, and never opens notes without a token. See [OpenAI's page on custom MCP servers](https://developers.openai.com/api/docs/guides/custom-mcp-server).
+ChatGPT connects from OpenAI's servers, so Branchmark must be reachable from the internet. Add your address as a custom MCP server, and choose OAuth. It then opens the sign-in page described above. ChatGPT cannot use an API token. Which plans can add a custom server is up to OpenAI: see [OpenAI's page on custom MCP servers](https://developers.openai.com/api/docs/guides/custom-mcp-server).
 
-The `OIDC_` settings in `.env` do not change this. They let people sign in to the web app through a provider such as Pocket ID, and do nothing for AI apps.
+The `OIDC_` settings in `.env` are something else. They let people sign in to Branchmark through a provider such as Pocket ID. If you use that, it also works on the page that an app opens.
 
 ## What an app can do
 
@@ -90,19 +114,21 @@ The `OIDC_` settings in `.env` do not change this. They let people sign in to th
 | `move_item` | Moves or renames a note or folder, and updates links to it | Moving and deleting |
 | `delete_item` | Puts a note or folder in the trash | Moving and deleting |
 
-- A token opens one vault. For another vault, make another token.
-- An app with an editing token can change any note in that vault. Every change is in History and can be undone.
+- An app can open one vault. For another vault, connect it again or make another token.
+- An app that may edit can change any note in that vault. Every change is in History and can be undone.
 - Nothing an app deletes is gone. You can restore it from the trash, and only a person can empty the trash.
 - An app has to look at what is in a folder before it can move or delete it. Folders with more than 200 files are left to you, in the web app.
 - Tokens made before version 2.2 cannot move or delete. Make a new token to allow it.
-- Changing your password does not stop tokens. Revoke them under Settings, AI access, where you can also see when each was last used.
+- Changing your password does not stop tokens or connections. End them under Settings, AI access, where you can also see when each was last used.
 - What an app reads goes to the company that runs its AI.
 
 ## When it does not connect
 
 | What you see | What to do |
 | --- | --- |
-| 401, or "A valid API token is required" | The token is wrong, expired or revoked, or the word `Bearer` is missing before it. Make a new one if in doubt. |
-| The app asks you to sign in, or looks for OAuth | It did not send the token. Check that it was entered as a header or API key. |
-| The app cannot reach the server | Claude and the OpenAI API need an address that is open to the internet. |
-| The app can read but not edit | The token is for reading only, or you may only read that vault. Make one for editing. |
+| 401, or "Sign in, or send a valid API token" | The token is wrong, expired or revoked, or the word `Bearer` is missing before it. Make a new one if in doubt. |
+| The app asks you to sign in, although you gave it a token | It did not send the token. Check that it was entered as a header or API key. |
+| "This app can't be connected" | The page says why. Start again in the app. If it keeps happening, use a token. |
+| The app asks you to connect again | The connection reached its end, was ended in Settings, or was not used for 90 days. |
+| The app cannot reach the server | Claude, ChatGPT and the OpenAI API need an address that is open to the internet. |
+| The app can read but not edit | The token is for reading only, or you may only read that vault. Make one for editing, or connect again and choose editing. |

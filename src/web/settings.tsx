@@ -7,7 +7,7 @@ import { Page } from "./pages.tsx";
 import { folderUrl, navigate, noteUrl, settingsUrl, title } from "./paths.ts";
 import { draftPaths } from "./session.ts";
 import { RemovedVaults, type Removed } from "./start.tsx";
-import { PowerChoice, powerOf, powerText, type Power } from "./power.tsx";
+import { DAYS, PowerChoice, powerOf, powerText, type Power } from "./power.tsx";
 import { Dialog, Field, Form, Icon, Link, ago, count } from "./ui.tsx";
 
 type Say = (text: string) => void;
@@ -224,8 +224,7 @@ function GitCopy({ vault, say }: Omit<Props, "site">) {
   );
 }
 
-interface Token { id: string; name: string; vaultId: string; access: "read" | "edit"; files: boolean; expires: string | null; lastUsed: string | null }
-const DAYS: [string, number | null][] = [["30 days", 30], ["90 days", 90], ["1 year", 365], ["Never", null]];
+interface Token { id: string; name: string; vaultId: string; access: "read" | "edit"; files: boolean; expires: string | null; lastUsed: string | null; client: string | null }
 const day = (time: string) => new Date(time).toLocaleDateString([], { day: "numeric", month: "long", year: "numeric" });
 function Tokens({ site, vault, say }: Props) {
   const [found, load, failed] = useLoaded<{ tokens: Token[] }>("/tokens");
@@ -241,12 +240,13 @@ function Tokens({ site, vault, say }: Props) {
     const v = site.vaults.find((v) => v.id === t.vaultId);
     const over = t.expires !== null && Date.parse(t.expires) <= Date.now();
     return <><small>{v ? vaultLabel(v) : "A vault you cannot open now"}, {powerText(t)}</small>
+      {t.client !== null && <small>Connected by signing in, from {new URL(t.client).host}</small>}
       <small className={over ? "error" : ""}>{t.lastUsed ? `Last used ${ago(t.lastUsed).toLowerCase()}` : "Not used yet"}. {t.expires === null ? "Never expires" : `${over ? "Expired" : "Expires"} on ${day(t.expires)}`}.</small></>;
   };
   return (
-    <Group title="AI access" intro={<>An API token lets one AI app use one vault. Connect the app to <code>{location.origin}/mcp</code> and give it the token.</>}>
+    <Group title="AI access" intro={<>Connect an AI app to <code>{location.origin}/mcp</code>. It then asks you to sign in here and to choose a vault. For an app that cannot do that, make an API token. Either way, it can use one vault.</>}>
       <Problem text={failed} />
-      <ul className="lines">{found?.tokens.map((t) => <li key={t.id}><div><strong>{t.name}</strong>{about(t)}</div><button type="button" className="button" onClick={() => setRemoving(t)}>Revoke</button></li>)}</ul>
+      <ul className="lines">{found?.tokens.map((t) => <li key={t.id}><div><strong>{t.name}</strong>{about(t)}</div><button type="button" className="button" onClick={() => setRemoving(t)}>{t.client ? "Disconnect" : "Revoke"}</button></li>)}</ul>
       <div className="buttons"><button type="button" className="button" onClick={() => { setName(""); setAccess("read"); setMade(""); setAdding(true); }}>New API token</button></div>
       {adding && <Dialog title="New API token" onClose={() => setAdding(false)}>
         {made ? <>
@@ -264,9 +264,9 @@ function Tokens({ site, vault, say }: Props) {
             <PowerChoice value={access} readOnly={readOnly} onChange={setAccess} /></fieldset>
         </Form>}
       </Dialog>}
-      {removing && <Dialog title={`Revoke “${removing.name}”?`} onClose={() => setRemoving(null)}>
-        <Form submit="Revoke" danger cancel={() => setRemoving(null)} action={async () => { await api("DELETE", `/tokens/${removing.id}`); setRemoving(null); await load(); say("Revoked."); }}>
-          <p>The app using it loses access at once. This cannot be undone, but you can make a new token.</p>
+      {removing && <Dialog title={`${removing.client ? "Disconnect" : "Revoke"} “${removing.name}”?`} onClose={() => setRemoving(null)}>
+        <Form submit={removing.client ? "Disconnect" : "Revoke"} danger cancel={() => setRemoving(null)} action={async () => { await api("DELETE", `/tokens/${removing.id}`); setRemoving(null); await load(); say(removing.client ? "Disconnected." : "Revoked."); }}>
+          <p>The app using it loses access at once. {removing.client ? "To use it again, connect it again in the app." : "This cannot be undone, but you can make a new token."}</p>
         </Form>
       </Dialog>}
     </Group>

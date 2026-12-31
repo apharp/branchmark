@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { ApiError, api, messageOf, signedOut, type User, type VaultInfo } from "./api.ts";
 import { folderUrl, navigate, parseRoute, usePathname } from "./paths.ts";
+import { Connect, resumeRequest } from "./connect.tsx";
 import { NewVault, Setup, SignIn } from "./start.tsx";
 import { useMedia, useStored } from "./ui.tsx";
 import { Workspace } from "./workspace.tsx";
@@ -21,6 +22,7 @@ const RESULT: Record<string, string> = {
 };
 const result = RESULT[new URLSearchParams(location.search).get("sign-in") ?? ""] ?? "";
 if (result) history.replaceState(null, "", location.pathname); // so it is said once
+resumeRequest();
 
 export function App() {
   const [notice, setNotice] = useState(result);
@@ -55,7 +57,7 @@ export function App() {
   const wanted = "vault" in route ? route.vault : null;
   const vault = vaults?.find((v) => v.id === wanted);
   useEffect(() => {
-    if (!vaults || vault || route.page === "new") return;
+    if (!vaults || vault || route.page === "new" || route.page === "connect") return;
     const last = vaults.find((v) => v.id === localStorage.getItem("branchmark:vault")) ?? vaults[0];
     navigate(last ? folderUrl(last.id, "") : "/new", { replace: true });
   }, [vaults, vault, route.page]);
@@ -66,6 +68,7 @@ export function App() {
   if (state.at === "setup") return <Setup code={state.code} done={load} />;
   if (state.at === "signed-out") return <SignIn done={async () => { setNotice(""); await load(); }} provider={state.provider} notice={notice} />;
   const site: Site = { user: state.user, vaults: state.vaults, provider: state.provider, reload: load, theme, setTheme };
+  if (route.page === "connect") return <Connect site={site} />;
   if (route.page === "new") return <NewVault site={site} />;
   return vault ? <Workspace key={vault.id} site={site} vault={vault} route={route} notice={notice} noticed={() => setNotice("")} /> : null;
 }
