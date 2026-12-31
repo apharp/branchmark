@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { linkTo, relativeLink } from "../../src/web/files.ts";
-import { headings, namedBy } from "../../src/web/headings.ts";
+import { headings, namedBy, placeOf } from "../../src/web/headings.ts";
 import { destination } from "../../src/web/paths.ts";
 
 describe("links that the app writes", () => {
@@ -33,4 +33,10 @@ it("headings are found the way GitHub names them", () => {
   expect(found.map((h) => h.line)).toEqual([4, 6, 8]);
   expect(namedBy("%C3%89t%C3%A9")).toBe("été");
   expect(namedBy("100%")).toBe("100%");
+});
+
+describe("places that links name", () => {
+  const text = "# Top\n\n## What's new?\n\n### Notes\n\n## Old\n\n### Notes\n\nA line ^my-block\n\n# [[A|Shown]]\n";
+  it.each<[string, number | undefined]>([["whats-new", 3], ["What's%20new%3F", 3], ["what s NEW", 3], ["Notes", 5], ["notes-1", 9], ["Old#Notes", 9], ["Top#Notes", 5], ["Old#Top", undefined], ["^my-block", 11], ["^block", undefined], ["Shown", 13], ["", undefined]])(
+    "%s", (hash, line) => { expect(placeOf(text, hash)?.line).toBe(line); });
 });

@@ -29,7 +29,7 @@ Interface mock-up: https://claude.ai/artifact/NgLF3NMiLR2pnqGkdcLp1E
 | 18 | Notes open in live preview, with Source and Read beside it. The app remembers the last view. *Proposed.* | It is the view for both reading and writing, as in the mock-up. |
 | 19 | Added files go to `_attachments` at the top of the vault, as ordinary files with one commit each. Up to 25 MB, and only pictures, PDF, Office, text, audio, video and zip files. *Proposed.* | One place is easy to find and back up. Git keeps every version forever, so size matters. |
 | 20 | Diagrams are drawn by Mermaid in the browser and shown as pictures. | A picture cannot run scripts, load anything or restyle the app, even if Mermaid has a flaw. |
-| 21 | Links like `[[Note]]` are shown as text for now. | Andy's vault had no notes with them when this was built. The plan adds them only if they are common. |
+| 21 | `[[Note]]` links follow Obsidian's rules, so they lead to the same note in both. They stay plain text in the file. Replaces the choice to show them as text. | Andy asked for them to work outside Branchmark too, December 30, 2026. |
 
 | 22 | A backup is a folder of plain copies: each vault with its `.git`, its trash and unfinished changes, and the account database. It replaces the Git bundle in the plan. *Proposed.* | A bundle leaves out files Git does not track, empty folders and unfinished changes. Plain copies can be read without Branchmark. |
 | 23 | Restore works only into empty folders, and puts vaults that were opened in place inside the vault folder. *Proposed.* | It can never replace notes. |
@@ -39,6 +39,10 @@ Interface mock-up: https://claude.ai/artifact/NgLF3NMiLR2pnqGkdcLp1E
 | 27 | New API tokens last 90 days unless another time is chosen, and show when they were last used. *Proposed.* | A forgotten token stops by itself. |
 | 28 | Removing a vault hides it and keeps its files. Its owner can put it back. *Proposed.* | Removing must never lose notes. |
 | 29 | Nightly backups are not built. | Andy runs this in Docker with a Git copy. The backup command stays. |
+| 30 | A move updates links in other notes, both `[[wiki]]` and Markdown ones, unless told not to. The move is one commit and the link updates are a second. *Details proposed.* | A pure move keeps a note's history easy to follow. |
+| 31 | Notes that another program changed and Git does not hold yet are never rewritten for links. They are listed instead. *Proposed.* | The change could not be undone. |
+| 32 | Undoing in Recent changes always adds a new commit. If later edits touch the same lines, it refuses. *Proposed.* | Nothing is ever lost by undoing. |
+| 33 | Only a vault's owner can empty its trash. The dialog names files that are lost for good, and says what stays in Git. *Proposed.* | Files Git ignores exist only in the trash. |
 
 ## How backup works
 
@@ -56,7 +60,17 @@ Interface mock-up: https://claude.ai/artifact/NgLF3NMiLR2pnqGkdcLp1E
 - Names that differ only by capitals or accents count as the same name, because Macs and Linux disagree about them.
 - History follows moves that Branchmark recorded. For moves made elsewhere, Git guesses, and the entry is marked `guessed`.
 - Folders that contain another Git repository cannot be moved or trashed.
-- Not built yet: emptying the trash.
+- Emptying the trash removes exactly the items that were on screen. What Git holds stays in the history, and Recent changes can bring it back from there.
+
+## How links and recent changes work
+
+- `src/shared/wiki.ts` says how `[[links]]` are written, for the server, the reader and the editor. `links/names.ts` says where they lead. Both were compared with Obsidian 1.16.2.
+- An exact path from the top of the vault wins. Then notes whose path ends that way, first those below the linking note's own folder, then the shortest path. Capitals and accents do not matter. When two are the same length, Branchmark takes the first in the alphabet, and Obsidian the first it loaded.
+- Markdown links are always relative to the note, as in the Markdown standard. Obsidian also tries other places when that fails.
+- Which note links to what is kept in memory. It is checked against the disk when something changes, and at least every 30 seconds when asked. Notes are read in a separate thread with a time limit. One that takes too long is listed under Broken links as not checked.
+- A move changes only links that would otherwise lead elsewhere or nowhere. That includes the moved notes' own links, and links that the new name would take over. The new texts are stored in Git and written to the journal before the move, so an interruption at any point is finished later.
+- Recent changes is Git's own log. A move and its link updates share a request ID and are shown as one.
+- Undo moves an item back, restores or trashes it, or takes one edit out with `git merge-file`.
 
 ## How outside changes work
 
@@ -88,8 +102,7 @@ Interface mock-up: https://claude.ai/artifact/NgLF3NMiLR2pnqGkdcLp1E
 - Unsaved text is kept in the browser until the server has it, so it survives a lost connection or a closed tab. Signing out asks before deleting it.
 - When a note changes elsewhere, an open note without edits updates itself. With edits, both texts are shown and the person picks one. The other stays in history or on disk until then.
 - HTML in notes is shown as text. Pictures in the vault are shown, and pictures on other sites only as a link. Nothing in a note runs, and nothing loads from elsewhere.
-- Renaming or moving warns about links that will stop working. It does not rewrite them. Dragging an item onto a folder moves it at once, with Undo, unless links would break or it holds more than 20 items.
-- Not built yet: wiki links, emptying the trash, removing a vault, and managing users or passwords in the app.
+- Renaming or moving updates links, and warns about any that it cannot update. Dragging an item onto a folder moves it at once, with Undo, unless some links cannot be updated or it holds more than 20 items.
 
 ## How live preview, diagrams and attachments work
 
@@ -101,6 +114,15 @@ Interface mock-up: https://claude.ai/artifact/NgLF3NMiLR2pnqGkdcLp1E
 - Files are served with a policy that stops anything in them from running, because an SVG opened on its own is a page. Only pictures open in the browser. The rest download.
 - Files that other programs put in the vault are shown, but like other files that are not notes, they are not committed on their own.
 - `FILE_TYPES` in `src/server/vault/files.ts` and the lists in `src/web/files.ts` must agree. A test checks it.
+
+## Results from version 2.1
+
+| Question | Result |
+| --- | --- |
+| Do links lead where Obsidian's do? | Yes, for about 50 kinds of link from 6 folders in Obsidian 1.16.2, apart from ties between paths of the same length. |
+| Can a move lose or half-change notes? | Not in tests that killed the server at 10 points while links were updated, or that changed a note at that moment. |
+| Is it fast enough with 10,000 linked notes? | Yes. The first look at links took 1.1 s, backlinks 5 ms, or 160 ms right after a change, and a rename that updates a link 0.3 s. |
+| Untested | Obsidian and Branchmark open on the same vault at the same time, Safari, Firefox and real phones. |
 
 ## Results from version 2.0
 

@@ -2,10 +2,12 @@ import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "
 import type { Site, Theme } from "./app.tsx";
 import { ApiError, api, messageOf, query, signedOut, vaultLabel, type Listing, type VaultEvent, type VaultInfo } from "./api.ts";
 import { useDrag, type Drag } from "./drag.ts";
-import { isPicture } from "./files.ts";
-import { ItemDialogs, brokenBy, examine, move, type ItemDialog } from "./items.tsx";
+import { isAttachment, isPicture } from "./files.ts";
+import { BrokenLinks, bookOf } from "./links.tsx";
+import { ItemDialogs, aboutLinks, examine, linkChanges, move, type ItemDialog } from "./items.tsx";
 import { NotePage, type Mode } from "./note.tsx";
-import { Outside, TrashPage, type Held } from "./pages.tsx";
+import { Outside, Page, TrashPage, type Held } from "./pages.tsx";
+import { RecentPage } from "./recent.tsx";
 import { Settings } from "./settings.tsx";
 import { ancestors, fileUrl, folderUrl, isInside, join, nameOf, navigate, noteUrl, parentOf, settingsUrl, title, type Route } from "./paths.ts";
 import { Search } from "./search.tsx";
@@ -71,6 +73,17 @@ export function Workspace({ site, vault, route: anyRoute, notice, noticed }: { s
     if (canEdit) api<{ held: Held[] }>("GET", `/vaults/${vault.id}/outside`).then((r) => setHeld(r.held), () => {});
   }, [vault.id, canEdit]);
 
+  /** A link names a note that is not there: offers to make it, where the link would then lead. */
+  const makeMissing = (target: string) => {
+    if (!canEdit || isAttachment(target)) return say(`There is no ${isAttachment(target) ? "file" : "note"} called “${target}”.`);
+    const from = now.current.session ? parentOf(now.current.session.path) : "";
+    const parts = target.replace(/\.md$/i, "").split("/").filter((p) => p !== ".");
+    const name = parts.pop() ?? "";
+    const base = /^\.\.?\//.test(target) || (!target.includes("/") && from) ? from.split("/").filter(Boolean) : [];
+    for (const part of parts) if (part === "..") base.pop(); else if (part) base.push(part);
+    setDialog({ type: "new-note", folder: base.join("/"), name });
+  };
+
   /** Loads the folders that are on screen again. */
   const reload = useCallback(() => {
     const { route: at, open: all } = now.current;
@@ -132,11 +145,12 @@ export function Workspace({ site, vault, route: anyRoute, notice, noticed }: { s
     let again = 0;
     let soon = 0;
     let stopped = false;
-    const refresh = () => { reload(); loadHeld(); setTick((t) => t + 1); };
+    let moved = true; // whether files may have come, gone or moved
+    const refresh = () => { reload(); loadHeld(); if (moved) bookOf(vault.id).changed(); moved = false; setTick((t) => t + 1); };
     const later = () => { clearTimeout(soon); soon = window.setTimeout(refresh, 150); };
     const connect = () => {
       source = new EventSource(`/api/vaults/${vault.id}/events`);
-      source.onopen = () => { refresh(); void now.current.session?.check(); };
+      source.onopen = () => { moved = true; refresh(); void now.current.session?.check(); };
       source.onerror = () => {
         if (source?.readyState !== EventSource.CLOSED || stopped) return; // otherwise the browser tries again itself
         again = window.setTimeout(() => { void latestSite.current.reload(); connect(); }, 5_000); // access to the vault may have ended
@@ -144,6 +158,7 @@ export function Workspace({ site, vault, route: anyRoute, notice, noticed }: { s
       source.addEventListener("change", (message) => {
         const event = JSON.parse((message as MessageEvent<string>).data) as VaultEvent;
         const open = now.current.session;
+        if (event.operation !== "save" || event.from === null) moved = true;
         if (event.operation === "move") follow(event.from!, event.to!);
         else if (open && (event.paths.includes(open.path) || [event.from, event.to].some((p) => p && isInside(open.path, p)))) void open.check(event.revision);
         later();
@@ -177,19 +192,20 @@ export function Workspace({ site, vault, route: anyRoute, notice, noticed }: { s
       if (draft) throw new ApiError("UNSAVED", `“${title(draft)}” has edits that are not saved. Open it, and save or discard them first.`);
       if (site.user.saving === "manual") return;
     }
-    if (s?.loaded && isInside(s.path, item.path) && !(await s.save())) throw new ApiError("UNSAVED", "The open note has edits that are not saved yet. Settle that first.");
+    // The open note may also hold links that a move updates.
+    if (s?.loaded && !(await s.save()) && isInside(s.path, item.path)) throw new ApiError("UNSAVED", "The open note has edits that are not saved yet. Settle that first.");
   };
   /** Moves a dropped item at once, unless there is something to decide first. */
   const dropInto = async (item: Item, folder: string) => {
     const to = join(folder, nameOf(item.path));
-    const go = async (it: Item, target: string, about: Awaited<ReturnType<typeof examine>>) => { await move(vault.id, it, target, about); follow(it.path, target); reload(); };
+    const go = async (it: Item, target: string, about: Awaited<ReturnType<typeof examine>>) => { const links = await move(vault.id, it, target, about); follow(it.path, target); reload(); return aboutLinks(links); };
     try {
       await settle(item);
       const about = await examine(vault.id, item);
-      if (about.notes + about.others.length > 20 || (await brokenBy(vault.id, item, to)).length) return setDialog({ type: "move", item, to: folder });
-      await go(item, to, about);
+      if (about.notes + about.others.length > 20 || (await linkChanges(vault.id, item, to)).left.length) return setDialog({ type: "move", item, to: folder });
+      const links = await go(item, to, about);
       const back = async () => { const now = { ...item, path: to }; await settle(now); await go(now, item.path, await examine(vault.id, now)); say("Moved back."); };
-      say(`Moved to ${folder ? `“${nameOf(folder)}”` : "the top of the vault"}.`, { label: "Undo", go: () => void back().catch((e) => say(messageOf(e))) });
+      say(`Moved to ${folder ? `“${nameOf(folder)}”` : "the top of the vault"}.${links}`, { label: "Undo", go: () => void back().catch((e) => say(messageOf(e))) });
     } catch (error) { say(messageOf(error)); }
   };
   const drag = useDrag(canEdit, (item, folder) => void dropInto(item, folder));
@@ -226,7 +242,9 @@ export function Workspace({ site, vault, route: anyRoute, notice, noticed }: { s
   const vaultMenu = (from: HTMLElement) => setMenu({ from, items: [
     ...site.vaults.map((v) => ({ label: vaultLabel(v), checked: v.id === vault.id, go: () => navigate(folderUrl(v.id, "")) })),
     { label: "Add a vault", separated: true, go: () => navigate("/new") },
-    { label: "Trash", separated: true, go: () => navigate(`/trash/${vault.id}`) },
+    { label: "Recent changes", separated: true, go: () => navigate(`/recent/${vault.id}`) },
+    { label: "Broken links", go: () => navigate(`/links/${vault.id}`) },
+    { label: "Trash", go: () => navigate(`/trash/${vault.id}`) },
     { label: "Settings", go: () => navigate(settingsUrl(vault.id)) },
     { label: "Sign out", go: () => void askSignOut() },
   ] });
@@ -275,9 +293,11 @@ export function Workspace({ site, vault, route: anyRoute, notice, noticed }: { s
             </nav>
           </div>}
           {held.length > 0 && route.page !== "outside" && <div className="banner"><span>{count(held.length, "change")} made outside Branchmark {held.length === 1 ? "needs" : "need"} your decision.</span><Link href={`/outside/${vault.id}`}>Review</Link></div>}
-          {route.page === "note" && session && session.path === route.path && <NotePage key={session.path} vault={vault.id} userId={site.user.id} session={session} canEdit={canEdit} phone={phone} tick={tick} mode={mode} setMode={setMode} say={say} saving={site.user.saving}
+          {route.page === "note" && session && session.path === route.path && <NotePage key={session.path} vault={vault.id} userId={site.user.id} session={session} canEdit={canEdit} phone={phone} tick={tick} mode={mode} setMode={setMode} onMissing={makeMissing} say={say} saving={site.user.saving}
             onMenu={(from) => itemMenu({ path: session.path, kind: "note" }, from)} />}
           {route.page === "folder" && <FolderPage key={route.path} vault={vault} path={route.path} listing={listings.get(route.path)} missing={missing} canEdit={canEdit} newNote={newNote} newFolder={newFolder} onMenu={itemMenu} drag={drag} />}
+          {route.page === "recent" && <RecentPage key={vault.id} vault={vault} userId={site.user.id} canEdit={canEdit} tick={tick} say={say} />}
+          {route.page === "links" && <BrokenLinks vault={vault.id} tick={tick} page={(title, intro, children) => <Page title={title} intro={intro}>{children}</Page>} />}
           {route.page === "trash" && <TrashPage vault={vault} canEdit={canEdit} tick={tick} say={say} />}
           {route.page === "outside" && <Outside vault={vault} held={held} reload={loadHeld} say={say} />}
           {route.page === "settings" && <Settings site={site} vault={vault} section={route.section} say={say} signOut={() => void askSignOut()} />}
@@ -288,7 +308,7 @@ export function Workspace({ site, vault, route: anyRoute, notice, noticed }: { s
       {menu && <Menu key={menu.items[0]?.label} {...menu} onClose={() => setMenu(null)} />}
       {dialog && <ItemDialogs vault={vault.id} dialog={dialog} close={() => setDialog(null)} settle={settle}
         created={(item) => { setDialog(null); reload(); if (item.kind === "note" && mode === "read") setMode("live"); navigate(item.kind === "note" ? noteUrl(vault.id, item.path) : folderUrl(vault.id, item.path)); }}
-        moved={(from, to) => { setDialog(null); follow(from, to); reload(); say(parentOf(from) === parentOf(to) ? "Renamed." : `Moved to ${parentOf(to) || "the top of the vault"}.`); }}
+        moved={(from, to, links) => { setDialog(null); follow(from, to); reload(); say((parentOf(from) === parentOf(to) ? "Renamed." : `Moved to ${parentOf(to) || "the top of the vault"}.`) + aboutLinks(links)); }}
         trashed={(item, id) => {
           setDialog(null);
           if (path !== null && isInside(path, item.path)) navigate(folderUrl(vault.id, parentOf(item.path)));

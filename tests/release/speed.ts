@@ -13,7 +13,7 @@ const home = process.env.FILL ?? join(base!, "home");
 const folder = join(home, "Speed");
 /** Six levels deep: 10 x 10 x 1 x 1 x 10 folders with 10 notes in each. */
 const paths = Array.from({ length: 10_000 }, (_, i) => `Area ${Math.floor(i / 1000)}/Topic ${Math.floor(i / 100) % 10}/deep/deeper/Part ${Math.floor(i / 10) % 10}/Note ${i}.md`);
-const text = (i: number) => `# Note ${i}\n\n${Array.from({ length: 80 }, (_, n) => WORDS[(i * 7 + n * n * 3 + n) % WORDS.length]).join(" ")}\n\n## Details\n\nUnique${i}word here.\n`;
+const text = (i: number) => `# Note ${i}\n\n${Array.from({ length: 80 }, (_, n) => WORDS[(i * 7 + n * n * 3 + n) % WORDS.length]).join(" ")}\n\n## Details\n\nUnique${i}word here. See [[Note ${(i * 37) % 10_000}]].\n`;
 const large = "# Large\n\n" + "Plain line with *some* **marks**, a [link](Other.md) and more words to read.\n\n".repeat(1300);
 for (const [i, path] of paths.entries()) { mkdirSync(dirname(join(folder, path)), { recursive: true }); writeFileSync(join(folder, path), text(i)); }
 writeFileSync(join(folder, "Large.md"), large);
@@ -58,7 +58,13 @@ try {
   }
   await measure("search right after a save", 1, () => call("GET", `${vault}/search?q=lantern`));
   await measure("history of a note", 10, () => call("GET", `${vault}/history?path=Large.md`));
-  await measure("move a folder of 1,000 notes", 1, async () => call("POST", `${vault}/move`, { path: "Area 9", kind: "folder", to: "Moved", expected: (await call("GET", `${vault}/folders/inspect?path=Area%209`)).revision }));
+  await measure("first look at links, which reads every note", 1, () => call("GET", `${vault}/links/broken`));
+  await measure("the notes that link to a note", 10, (i) => call("GET", `${vault}/links/back?path=${encodeURIComponent(paths[i * 10]!)}`));
+  await measure("the same right after a save", 5, async (i) => { await call("POST", `${vault}/notes`, { path: `New ${i}.md`, content: "x" }); await call("GET", `${vault}/links/back?path=Large.md`); });
+  await measure("recent changes", 10, () => call("GET", `${vault}/recent`));
+  await measure("rename a note that others link to", 3, async (i) => { const path = paths[i * 10 + 5]!; const { revision } = await call("GET", `${vault}/notes?path=${encodeURIComponent(path)}`);
+    const { links } = await call("POST", `${vault}/move`, { path, kind: "note", to: `Renamed ${i}.md`, expected: revision }); if (links.updated.length !== 1 || links.left.length) throw new Error("links were not updated"); });
+  await measure("move a folder of 1,000 notes, whose links stay right", 1, async () => call("POST", `${vault}/move`, { path: "Area 9", kind: "folder", to: "Moved", expected: (await call("GET", `${vault}/folders/inspect?path=Area%209`)).revision }));
   const chrome = await chromium.launch();
   try {
     const page = await (await chrome.newContext()).newPage();

@@ -6,6 +6,8 @@ export interface RecentFile { change: "added" | "edited" | "deleted" | "moved"; 
 /** One commit, as shown in the list of recent changes. */
 export interface RecentEntry {
   commit: string;
+  /** The commit before it. */
+  previous: string | null;
   time: string;
   author: string;
   source: HistoryEntry["source"];
@@ -28,12 +30,12 @@ const CHANGES: Record<string, RecentFile["change"]> = { A: "added", D: "deleted"
 const pathIn = (value: string | undefined) => { try { const path: unknown = JSON.parse(value ?? ""); return typeof path === "string" && visible(path) ? path : null; } catch { return null; } };
 
 async function log(git: Git, args: string[], most: number): Promise<RecentEntry[]> {
-  const { stdout } = await git.raw(["log", "-z", "--first-parent", "--diff-merges=first-parent", "-M100%", "--name-status", "--format=%H%x00%at%x00%an%x00%B%x00", ...args]);
+  const { stdout } = await git.raw(["log", "-z", "--first-parent", "--diff-merges=first-parent", "-M100%", "--name-status", "--format=%H%x00%P%x00%at%x00%an%x00%B%x00", ...args]);
   const parts = stdout.toString().split("\0");
   const entries: RecentEntry[] = [];
-  for (let i = 0; i + 4 < parts.length;) {
-    const [commit, time, author, message] = parts.slice(i, i + 4) as [string, string, string, string];
-    i += 4;
+  for (let i = 0; i + 5 < parts.length;) {
+    const [commit, parents, time, author, message] = parts.slice(i, i + 5) as [string, string, string, string, string];
+    i += 5;
     const files: RecentFile[] = [];
     for (; i < parts.length && !/^[0-9a-f]{40}$/.test(parts[i]!); i++) {
       const letter = /^\n?([A-Z])\d*$/.exec(parts[i]!)?.[1];
@@ -45,7 +47,7 @@ async function log(git: Git, args: string[], most: number): Promise<RecentEntry[
     const found = trailers(message);
     const source = found.get("Actor")?.split("/")[0];
     const operation = OPERATIONS[found.get("Operation") ?? ""] ?? "several";
-    entries.push({ commit, time: new Date(Number(time) * 1000).toISOString(), author, operation, userId: found.get("User") ?? null, request: found.get("Request") ?? null,
+    entries.push({ commit, previous: parents.split(" ")[0] || null, time: new Date(Number(time) * 1000).toISOString(), author, operation, userId: found.get("User") ?? null, request: found.get("Request") ?? null,
       source: source === "web" || source === "mcp" || source === "system" || source === "outside" ? source : "external",
       from: pathIn(found.get("From")), to: pathIn(found.get("To")), files: files.slice(0, most), others: Math.max(0, files.length - most) });
   }

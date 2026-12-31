@@ -1,11 +1,11 @@
 import { useEffect, useMemo, useState } from "react";
 import { ApiError, api, messageOf, query, type HistoryEntry, type Version } from "./api.ts";
+import { GAP_MS } from "./changes.ts";
 import type { NoteSession } from "./session.ts";
 import { Dialog, Diff, Form, IconButton, ago } from "./ui.tsx";
 
 /** Saves close together by the same person or app, shown as one. Newest first. */
 interface Group { newest: HistoryEntry; oldest: HistoryEntry; saves: number }
-const GAP_MS = 30 * 60_000;
 
 export function grouped(entries: HistoryEntry[]): Group[] {
   const groups: Group[] = [];
@@ -18,7 +18,7 @@ export function grouped(entries: HistoryEntry[]): Group[] {
   return groups;
 }
 
-const who = (e: HistoryEntry, userId: string) =>
+export const who = (e: Pick<HistoryEntry, "source" | "userId" | "author">, userId: string) =>
   e.source === "outside" ? "Another program" : e.source === "system" ? "Branchmark" : e.source === "web" && e.userId === userId ? "You" : e.author;
 function what({ newest, oldest, saves }: Group) {
   switch (newest.action) {
@@ -26,6 +26,7 @@ function what({ newest, oldest, saves }: Group) {
     case "moved": return `Moved from ${oldest.previous?.path ?? "elsewhere"}${newest.guessed ? " (a guess)" : ""}`;
     case "deleted": return "Deleted";
     case "restored": return "Restored an older version";
+    case "links": return "Links updated after a move";
     default: return saves > 1 ? `Edited, ${saves} saves` : "Edited";
   }
 }

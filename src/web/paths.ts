@@ -45,13 +45,13 @@ export const settingsUrl = (vault: string, section = "") => `/settings/${vault}$
 
 export type Route =
   | { page: "folder" | "note"; vault: string; path: string }
-  | { page: "trash" | "outside"; vault: string }
+  | { page: "trash" | "outside" | "recent" | "links"; vault: string }
   | { page: "settings"; vault: string; section: string }
   | { page: "new" } | { page: "home" };
 
 export function parseRoute(pathname: string): Route {
   if (pathname === "/new") return { page: "new" };
-  const [, page, vault, rest = ""] = /^\/(v|trash|outside|settings)\/([^/]+)(?:\/(.*))?$/.exec(pathname) ?? [];
+  const [, page, vault, rest = ""] = /^\/(v|trash|outside|recent|links|settings)\/([^/]+)(?:\/(.*))?$/.exec(pathname) ?? [];
   if (!page || !vault) return { page: "home" };
   if (page === "settings") return { page, vault, section: rest };
   if (page !== "v") return { page: page as "trash", vault };

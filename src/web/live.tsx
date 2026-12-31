@@ -6,16 +6,19 @@ import type { SyntaxNode, SyntaxNodeRef } from "@lezer/common";
 import type { ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { Diagram } from "./diagram.tsx";
+import { readWiki } from "../shared/wiki.ts";
+import { isPicture } from "./files.ts";
+import { NO_NOTE, WikiLink, bookOf, wikiAddress } from "./links.tsx";
 import { destination } from "./paths.ts";
-import { Markdown, Picture, Properties } from "./reader.tsx";
+import { Markdown, Picture, Properties, WikiPicture } from "./reader.tsx";
 
 /**
  * Live preview: the Markdown itself, drawn as it will look. Marks such as ** are hidden, and tables and diagrams are drawn,
  * except where the cursor is. Only the drawing changes. The text in the editor is always exactly the note's Markdown.
  */
 
-export interface Place { vault: string; path: string; /** Opens a link as written in the note. */ follow: (href: string) => void }
-const place = Facet.define<Place, Place>({ combine: (all) => all[0] ?? { vault: "", path: "", follow: () => {} } });
+export interface Place { vault: string; path: string; /** Opens a link as written in the note. */ follow: (href: string) => void; /** Opens a `[[link]]`, given what is between the brackets. */ followWiki: (inner: string) => void }
+const place = Facet.define<Place, Place>({ combine: (all) => all[0] ?? { vault: "", path: "", follow: () => {}, followWiki: () => {} } });
 
 // Where the Markdown shows. Nowhere while the editor is not in use, and unchanged while a mouse button is held,
 // so that text does not move under the pointer and turn a click into a selection.
@@ -113,8 +116,10 @@ abstract class Drawn extends WidgetType {
 class PropertiesWidget extends Drawn {
   readonly key: string;
   override className = "lp-block prose";
-  constructor(key: string) { super(); this.key = key; }
-  content() { return <Properties text={this.key} />; }
+  readonly at: Place;
+  constructor(key: string, at: Place) { super(); this.key = key; this.at = at; }
+  override eq(other: Drawn) { return super.eq(other) && (other as PropertiesWidget).at === this.at; }
+  content() { return <Properties text={this.key} link={(inner) => <WikiLink vault={this.at.vault} path={this.at.path} inner={inner} onHash={(hash) => this.at.follow(`#${hash}`)} onMissing={this.at.followWiki} />} />; }
   override click(_: HTMLElement, view: EditorView, at: number) { return view.state.doc.lineAt(at).to + 1; }
   override updateDOM() { return false; }
 }
@@ -125,7 +130,7 @@ class TableWidget extends Drawn {
   override className = "lp-block prose";
   constructor(key: string, at: Place) { super(); this.key = key; this.at = at; }
   override eq(other: Drawn) { return super.eq(other) && (other as TableWidget).at === this.at; }
-  content() { return <Markdown vault={this.at.vault} path={this.at.path} text={this.key} onHash={(hash) => this.at.follow(`#${hash}`)} />; }
+  content() { return <Markdown vault={this.at.vault} path={this.at.path} text={this.key} onHash={(hash) => this.at.follow(`#${hash}`)} onMissing={this.at.followWiki} />; }
   /** The end of the cell that was clicked. */
   override click(target: HTMLElement, view: EditorView, at: number) {
     const { doc } = view.state;
@@ -163,6 +168,19 @@ class PictureWidget extends Drawn {
   content() { return <Picture vault={this.at.vault} path={this.at.path} src={this.src} alt={this.alt} />; }
   override click(_: HTMLElement, __: EditorView, at: number) { return this.open ? null : at + 2; }
   override get estimatedHeight() { return -1; }
+}
+
+class WikiPictureWidget extends PictureWidget {
+  constructor(inner: string, at: Place, open: boolean) { super(inner, "[[", at, open); }
+  override content() { return <WikiPicture vault={this.at.vault} path={this.at.path} inner={this.src} />; }
+  override click(_: HTMLElement, __: EditorView, at: number) { return this.open ? null : at + 3; }
+}
+
+/** Stands for the `#` between a note and a heading. */
+class Arrow extends WidgetType {
+  override eq() { return true; }
+  override toDOM() { const dom = document.createElement("span"); dom.textContent = " > "; return dom; }
+  override ignoreEvent() { return false; }
 }
 
 /** Something small that stands in for marks. */
@@ -227,7 +245,7 @@ function findBlocks(state: EditorState): Blocks {
     const to = doc.lineAt(node.to > node.from && doc.sliceString(node.to - 1, node.to) === "\n" ? node.to - 1 : node.to).to;
     const open = enters(shown, from, to);
     if (node.name === "Table") { if (!open) replace(from, to, new TableWidget(doc.sliceString(from, to), at)); }
-    else if (node.name === "Frontmatter") { if (!open && doc.sliceString(from, to).split("\n").length > 2) replace(from, to, new PropertiesWidget(doc.sliceString(from, to))); }
+    else if (node.name === "Frontmatter") { if (!open && doc.sliceString(from, to).split("\n").length > 2) replace(from, to, new PropertiesWidget(doc.sliceString(from, to), at)); }
     else {
       const parts = node.node;
       const info = parts.getChild("CodeInfo");
@@ -260,6 +278,7 @@ const muted = Decoration.mark({ class: "lp-mark" });
 const [bold, italic, strike, code, done, item] = ["strong", "em", "strike", "code", "done", "item"].map((name) => Decoration.mark({ class: `lp-${name}` })) as [Decoration, Decoration, Decoration, Decoration, Decoration, Decoration];
 const bullet = Decoration.replace({ widget: new Mark("bullet") });
 const rule = Decoration.replace({ widget: new Mark("rule") });
+const arrow = Decoration.replace({ widget: new Arrow() });
 
 interface Line { classes: Set<string>; pad: number; quotes: number }
 
@@ -374,6 +393,23 @@ function drawInline(view: EditorView): DecorationSet {
           }
           return;
         }
+        case "WikiLink": {
+          const start = from + (doc.sliceString(from, from + 1) === "!" ? 3 : 2);
+          const inner = doc.sliceString(start, to - 2);
+          const wiki = readWiki(inner);
+          const close = near();
+          if (start === from + 3 && isPicture(wiki.target)) {
+            const widget = new WikiPictureWidget(inner, at, close);
+            deco.push(close ? Decoration.widget({ widget, side: 1 }).range(to) : Decoration.replace({ widget }).range(from, to));
+            return false;
+          }
+          const bar = wiki.label === null ? -1 : inner.indexOf("|");
+          put(wikiMark(at, inner, wiki, close), start, to - 2);
+          put(close ? muted : hide, from, close ? start : start + bar + 1);
+          put(close ? muted : hide, to - 2, to);
+          if (!close && bar < 0) for (const { index } of inner.matchAll(/#/g)) put(inner.slice(0, index).trim() ? arrow : hide, start + index, start + index + 1);
+          return false;
+        }
         case "URL": {
           if (/^(Link|Image|Autolink|LinkReference)$/.test(node.node.parent?.name ?? "")) return;
           const text = doc.sliceString(from, to);
@@ -424,10 +460,21 @@ const linkMark = (at: Place, href: string, open: boolean) => {
     attributes: { "data-href": href, draggable: "false", ...(to && { href: to.url }), title: to ? href : "This cannot be opened from here" } });
 };
 
+const wikiMark = (at: Place, inner: string, wiki: ReturnType<typeof readWiki>, open: boolean) => {
+  const found = bookOf(at.vault).look(at.path, wiki.target);
+  const to = found ? wikiAddress(at.vault, found, wiki) : null;
+  return Decoration.mark({ tagName: "a", class: `lp-link ${open ? "lp-open" : ""} ${found === null ? "lp-missing" : found && !to ? "lp-dead" : ""}`,
+    attributes: { "data-href": inner, "data-wiki": "true", draggable: "false", ...(to && { href: to.url }), title: found === null ? NO_NOTE : found ?? inner } });
+};
+
 const redraw = StateEffect.define<null>();
 const inline = ViewPlugin.fromClass(class {
   decorations: DecorationSet;
-  constructor(view: EditorView) { this.decorations = drawInline(view); }
+  destroy: () => void;
+  constructor(view: EditorView) {
+    this.decorations = drawInline(view);
+    this.destroy = bookOf(view.state.facet(place).vault).subscribe(() => { if (view.dom.isConnected && !view.composing) view.dispatch({ effects: redraw.of(null) }); });
+  }
   update(update: ViewUpdate) {
     // Changing the text's surroundings while a word is being composed would cut the composing short.
     if (update.view.composing && update.docChanged) { this.decorations = this.decorations.map(update.changes); return; }
@@ -453,7 +500,7 @@ const links = EditorView.domEventHandlers({
     if (!link) return false;
     event.preventDefault();
     const href = link.dataset.href!;
-    if (pressed?.dataset.href === href && view.state.selection.main.empty) view.state.facet(place).follow(href);
+    if (pressed?.dataset.href === href && view.state.selection.main.empty) { const at = view.state.facet(place); link.dataset.wiki ? at.followWiki(href) : at.follow(href); }
     pressed = null;
     return true;
   },
@@ -464,7 +511,8 @@ const activate = (view: EditorView) => {
   const { head } = view.state.selection.main;
   for (const side of [-1, 1] as const)
     for (let node: SyntaxNode | null = syntaxTree(view.state).resolveInner(head, side); node; node = node.parent)
-      if (node.name === "Link" || node.name === "Autolink") {
+      if (node.name === "WikiLink") { const text = view.state.sliceDoc(node.from, node.to); view.state.facet(place).followWiki(text.slice(text.startsWith("!") ? 3 : 2, -2)); return true; }
+      else if (node.name === "Link" || node.name === "Autolink") {
         const href = address(view.state, node);
         if (href !== null) { view.state.facet(place).follow(href); return true; }
       }

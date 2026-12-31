@@ -1,7 +1,7 @@
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import type { Locator, Page } from "@playwright/test";
-import { editor, expect, show, test, type App, type Vault, save } from "./app.ts";
+import { NOTES, editor, expect, show, test, type App, type Vault, save } from "./app.ts";
 
 const png = () => Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAoAAAAKCAIAAAACUFjqAAAAEklEQVR4nGNgYPiPB41KY0MAWbVjndlE7zQAAAAASUVORK5CYII=", "base64");
 const LONG = ["---", "title: Long", "custom: {a: [1, 2]}", "---", "", "# Long note", "", "<!-- a comment -->", "", "- one", "    - two spaces  ", "\t- a tab", "  * star", "1) paren", "", "%%custom%% ==mark== [[Wiki Link|shown]] ^block-id", "", "> [!note]- Callout", "> text", "",
@@ -252,7 +252,7 @@ test("pictures: paste, drop and choose files, shown at once and kept in the vaul
   await page.getByRole("main").getByRole("button", { name: "Actions for drop.png" }).click();
   await page.getByRole("menuitem", { name: "Rename" }).click();
   await page.getByLabel("New name").fill("dropped.png");
-  await expect(page.getByText("1 note has links that will stop working.")).toBeVisible();
+  await expect(page.getByLabel("Update links in 1 note")).toBeChecked();
 });
 
 test("dragging moves an item, and Undo brings it back", async ({ app, page, vault }) => {
@@ -268,8 +268,10 @@ test("dragging moves an item, and Undo brings it back", async ({ app, page, vaul
   // A move that breaks links asks first.
   await page.goto(`${app.url}/v/${vault.id}/Projects/The%20Sacred%20Divide/`);
   await page.getByRole("main").locator("li", { hasText: "Timeline" }).dragTo(page.getByRole("main").locator("li", { hasText: "Characters" }));
-  await expect(page.getByRole("dialog")).toContainText("1 note has links that will stop working.");
-  expect(existsSync(join(app.folder, "Projects/The Sacred Divide/Timeline.md"))).toBe(true);
+  await expect(page.getByText("Links updated in 1 note.")).toBeVisible();
+  expect(app.disk("Projects/The Sacred Divide/Story Bible.md")).toContain("(Characters/Timeline.md#early-years)");
+  await page.getByRole("button", { name: "Undo" }).click();
+  await expect.poll(() => app.disk("Projects/The Sacred Divide/Story Bible.md")).toBe(NOTES["Projects/The Sacred Divide/Story Bible.md"]);
 });
 
 test("composing text, as for Japanese, is not cut short by the drawing", async ({ app, page, vault }) => {

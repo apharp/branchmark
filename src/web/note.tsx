@@ -1,9 +1,11 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { addFile, messageOf, type Saving } from "./api.ts";
-import { HEADING, LIST, addLink, makeEditor, startLines, wrap, type Editor } from "./editor.ts";
+import { readWiki } from "../shared/wiki.ts";
+import { HEADING, LIST, addLink, addNoteLink, makeEditor, startLines, wrap, type Editor } from "./editor.ts";
 import { linkTo } from "./files.ts";
-import { headings, namedBy } from "./headings.ts";
+import { headings, placeOf } from "./headings.ts";
 import { History } from "./history.tsx";
+import { Backlinks, bookOf, wikiAddress } from "./links.tsx";
 import { destination, folderUrl, navigate, parentOf, title, useHash } from "./paths.ts";
 import { Reader } from "./reader.tsx";
 import { lineDiff, type NoteSession } from "./session.ts";
@@ -11,11 +13,11 @@ import { insertFiles } from "./uploads.ts";
 import { Dialog, Diff, Form, Icon, IconButton, Link, useStored } from "./ui.tsx";
 
 export type Mode = "live" | "source" | "read";
-type Panel = "" | "outline" | "history";
+type Panel = "" | "outline" | "links" | "history";
 const STATUS = { loading: "Opening", saved: "Saved", editing: "Editing", saving: "Saving", waiting: "Waiting for another program’s change to be recorded", offline: "Not saved: the server cannot be reached. Trying again", conflict: "Not saved: two versions", gone: "Not saved: the note is gone", failed: "Not saved" };
 
-export function NotePage({ vault, userId, session, canEdit, phone, tick, mode: wanted, setMode, onMenu, say, saving }: {
-  vault: string; userId: string; session: NoteSession; canEdit: boolean; phone: boolean; tick: number; mode: Mode; setMode: (mode: Mode) => void; onMenu: (from: HTMLElement) => void; say: (text: string) => void; saving: Saving;
+export function NotePage({ vault, userId, session, canEdit, phone, tick, mode: wanted, setMode, onMenu, onMissing, say, saving }: {
+  vault: string; userId: string; session: NoteSession; canEdit: boolean; phone: boolean; tick: number; mode: Mode; setMode: (mode: Mode) => void; onMenu: (from: HTMLElement) => void; /** Offers to make a note that a link names. */ onMissing: (target: string) => void; say: (text: string) => void; saving: Saving;
 }) {
   // Live preview is for writing, so without edit access the finished view takes its place.
   const mode = wanted === "live" && !canEdit ? "read" : wanted;
@@ -48,11 +50,23 @@ export function NotePage({ vault, userId, session, canEdit, phone, tick, mode: w
     navigate(to.url);
     if (to.path === session.path && to.hash) latest.current(to.hash);
   };
+  const followWiki = async (inner: string) => {
+    const wiki = readWiki(inner);
+    try {
+      const path = await bookOf(vault).find(session.path, wiki.target);
+      if (path === null) return onMissing(wiki.target);
+      const to = wikiAddress(vault, path, wiki);
+      if (!to) return say("This file cannot be opened here.");
+      if (to.kind === "file") return void window.open(to.url, "_blank", "noopener,noreferrer");
+      navigate(to.url);
+      if (path === session.path && wiki.heading) latest.current(encodeURIComponent(wiki.heading));
+    } catch (error) { say(messageOf(error)); }
+  };
   const latest = useRef<(name: string) => void>(() => {});
   useEffect(() => {
     if (!session.loaded) return;
     const made = makeEditor({ parent: host.current!, doc: session.doc, readOnly: !canEdit, label: `Text of ${title(session.path)}`, live: mode === "live", addFile: add,
-      place: { vault, path: session.path, follow }, onEdit: (changes) => session.edit(changes), onSave: () => void session.save() });
+      place: { vault, path: session.path, follow, followWiki: (inner) => void followWiki(inner) }, onEdit: (changes) => session.edit(changes), onSave: () => void session.save() });
     session.onReplace = made.replace;
     setEditor(made);
     return () => { session.onReplace = () => {}; made.view.destroy(); };
@@ -89,7 +103,7 @@ export function NotePage({ vault, userId, session, canEdit, phone, tick, mode: w
     scroller.addEventListener("scroll", note, { passive: true });
     return () => scroller.removeEventListener("scroll", note);
   }, [editor]);
-  const goToHeading = (name: string) => { const found = headings(session.doc.toString()).find((h) => h.slug === namedBy(name)); if (found) editor?.goToLine(found.line); };
+  const goToHeading = (name: string) => { const found = placeOf(session.doc.toString(), name); if (found) editor?.goToLine(found.line); };
   useEffect(() => { if (editor && hash && !reading) goToHeading(hash); }, [editor, hash]);
 
   latest.current = goToHeading;
@@ -111,6 +125,7 @@ export function NotePage({ vault, userId, session, canEdit, phone, tick, mode: w
       <button type="button" aria-label="Italic" title="Italic" onClick={() => wrap("*")(view)}><i>I</i></button>
       <button type="button" aria-label="Heading" title="Heading" onClick={() => startLines("## ", HEADING)(view)}>H</button>
       <button type="button" aria-label="Link" title="Link" onClick={() => addLink(view)}><Icon name="link" /></button>
+      <button type="button" aria-label="Link to a note" title="Link to a note" onClick={() => addNoteLink(view)}><Icon name="wiki" /></button>
       <button type="button" aria-label="Code" title="Code" onClick={() => wrap("`")(view)}><Icon name="code" /></button>
       <button type="button" aria-label="List" title="List" onClick={() => startLines("- ", LIST)(view)}><Icon name="list" /></button>
       <button type="button" aria-label="Task list" title="Task list" onClick={() => startLines("- [ ] ", LIST)(view)}><Icon name="task" /></button>
@@ -146,6 +161,7 @@ export function NotePage({ vault, userId, session, canEdit, phone, tick, mode: w
           </div>
           <div className="bar-icons">
             <IconButton icon="outline" label="Outline" on={panel === "outline"} onClick={() => setPanel(panel === "outline" ? "" : "outline")} />
+            <IconButton icon="backlinks" label="Links to this note" on={panel === "links"} onClick={() => setPanel(panel === "links" ? "" : "links")} />
             <IconButton icon="history" label="History" on={panel === "history"} onClick={() => setPanel(panel === "history" ? "" : "history")} />
             <IconButton icon="dots" label="More actions" onClick={(e) => onMenu(e.currentTarget)} />
           </div>
@@ -171,7 +187,7 @@ export function NotePage({ vault, userId, session, canEdit, phone, tick, mode: w
               <div className="buttons">{canEdit && <button type="button" className="button primary" onClick={() => void session.createAgain()}>Save it here again</button>}<Link className="button" href={folderUrl(vault, parentOf(session.path))}>Go to its folder</Link></div>
             </section>
           )}
-          {reading && <div className="page">{text.trim() ? <Reader vault={vault} path={session.path} text={text} hash={hash} /> : <div className="empty"><strong>This document is empty</strong>{canEdit && <span><button type="button" className="text-button" onClick={() => setMode("live")}>Start writing</button></span>}</div>}</div>}
+          {reading && <div className="page">{text.trim() ? <Reader vault={vault} path={session.path} text={text} hash={hash} onMissing={(inner) => void followWiki(inner)} /> : <div className="empty"><strong>This document is empty</strong>{canEdit && <span><button type="button" className="text-button" onClick={() => setMode("live")}>Start writing</button></span>}</div>}</div>}
           <div ref={host} className={`editor ${mode === "live" ? "prose-width" : ""}`} hidden={reading} />
         </div>
         {phone && tools}
@@ -186,6 +202,7 @@ export function NotePage({ vault, userId, session, canEdit, phone, tick, mode: w
           <div className="outline">{outline.map((h, i) => <button key={i} type="button" style={{ paddingLeft: 10 + (h.level - 1) * 16 }} onClick={() => toHeading(i)}>{h.text || "(no text)"}</button>)}</div>
         </aside>
       )}
+      {panel === "links" && <Backlinks key={session.path} vault={vault} path={session.path} tick={tick} close={() => setPanel("")} />}
       {panel === "history" && <History key={session.path} vault={vault} userId={userId} session={session} tick={tick} canEdit={canEdit} close={() => setPanel("")} say={say} />}
     </div>
   );

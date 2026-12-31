@@ -2,7 +2,7 @@
 
 A self-hosted Markdown workspace. Notes stay ordinary files in ordinary folders, every save is a Git commit, and AI clients can read and edit them through MCP.
 
-**Status:** version 2.0. It has browsing, live preview editing, Mermaid diagrams, pictures and attachments, search, trash, history, several users, shared vaults, sign-in through an OpenID Connect provider, copies to a private Git repository, backup and restore. AI clients can read and make small edits through MCP.
+**Status:** version 2.1. It has browsing, live preview editing, links between notes that work like Obsidian's, Mermaid diagrams, pictures and attachments, search, trash, history, a list of recent changes with undo, several users, shared vaults, sign-in through an OpenID Connect provider, copies to a private Git repository, backup and restore. AI clients can read and make small edits through MCP.
 
 ## Run
 
@@ -39,10 +39,12 @@ Tests create temporary vaults and never touch your notes.
 | `src/server/vault/` | Creating and opening vaults, saving, folders, moving, trash, history, crash recovery, path checks. `remote.ts` sends copies to another Git server |
 | `src/server/git/` | Locked-down Git commands |
 | `src/server/edits/` | Applying browser and AI edits to original bytes |
+| `src/server/links/` | Finding links, where they lead, and what a move must change |
 | `src/server/search/` | Full-text search |
 | `src/server/http/` | Web server, sign-in, the web app's API, live changes |
 | `src/server/mcp/` | MCP server and its five tools |
 | `src/web/` | The web app (React, CodeMirror and Mermaid). `live.tsx` is live preview |
+| `src/shared/` | How `[[links]]` are written, for the server and the web app |
 | `tests/browser/` | Tests of the built app in a real browser |
 | `tests/release/` | Tests of the production image, and the speed check |
 | `src/server/main.ts`, `admin.ts`, `backup.ts` | Starting the server, managing users, backup and restore |

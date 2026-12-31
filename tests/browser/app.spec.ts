@@ -185,7 +185,7 @@ test("text survives a lost connection and a closed page", async ({ app, page, va
   await expect.poll(() => app.disk("Projects.md")).toMatch(/^Written offline\.\n?$/);
 });
 
-test("files: create, rename with a link warning, duplicate, move, trash and undo", async ({ app, page, vault }) => {
+test("files: create, rename with link updates, duplicate, move, trash and undo", async ({ app, page, vault }) => {
   await page.goto(`${app.url}/v/${vault.id}/Projects/${at("The Sacred Divide")}/`);
   const main = page.getByRole("main");
   await main.getByRole("button", { name: "New document" }).click();
@@ -204,9 +204,10 @@ test("files: create, rename with a link warning, duplicate, move, trash and undo
   };
   await actions("Timeline", "Rename");
   await page.getByLabel("New name").fill("Dates");
-  await expect(page.getByText("1 note has links that will stop working.")).toBeVisible();
+  await expect(page.getByLabel("Update links in 1 note")).toBeChecked();
   await page.getByRole("button", { name: "Rename", exact: true }).click();
   await expect(page.getByRole("treeitem", { name: "Dates" })).toBeVisible();
+  await expect.poll(() => app.disk(`${base}/Story Bible.md`)).toContain("[timeline](Dates.md#early-years)");
   await actions("Dates", "Duplicate");
   await expect(page).toHaveURL(/Dates%20copy\.md$/);
   await expect(editor(page)).toContainText("The river road opens");

@@ -2,33 +2,59 @@ import { useEffect, useState, type ReactNode } from "react";
 import type { Site } from "./app.tsx";
 import { api, messageOf, query, type VaultInfo } from "./api.ts";
 import { folderUrl, navigate, noteUrl, parentOf } from "./paths.ts";
-import { Icon, ago, count } from "./ui.tsx";
+import { Dialog, Form, Icon, Link, ago, count } from "./ui.tsx";
 
 export const Page = ({ title, intro, children }: { title: string; intro: string; children: ReactNode }) => (
   <div className="scroll"><div className="page"><h1>{title}</h1><p className="muted">{intro}</p>{children}</div></div>
 );
 
-interface TrashItem { id: string; path: string; kind: "note" | "folder" | "file"; deletedAt: string; deletedBy: string; files: number }
+interface TrashItem { id: string; path: string; kind: "note" | "folder" | "file"; deletedAt: string; deletedBy: string; files: number; /** How many files are nowhere but in the trash, and the first of them. */ lost: number; only: string[] }
 
 export function TrashPage({ vault, canEdit, tick, say }: { vault: VaultInfo; canEdit: boolean; tick: number; say: (text: string) => void }) {
   const [items, setItems] = useState<TrashItem[] | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState("");
+  const [emptying, setEmptying] = useState<{ items: TrashItem[]; all: boolean } | null>(null);
   const load = () => api<{ items: TrashItem[] }>("GET", `/vaults/${vault.id}/trash`).then((r) => setItems(r.items), (e) => setError(messageOf(e)));
   useEffect(() => { void load(); }, [vault.id, tick]);
   return (
-    <Page title="Trash" intro="Items stay here until you restore them. Nothing is deleted for good.">
+    <Page title="Trash" intro={`Items stay here until you restore them${vault.owner ? " or empty the trash" : ". Only the vault’s owner can empty the trash"}.`}>
+      {vault.owner && items && items.length > 0 && <div className="buttons above"><button type="button" className="button danger" onClick={() => setEmptying({ items, all: true })}>Empty the trash</button></div>}
       {error && <p className="error" role="alert">{error}</p>}
       {items && !items.length && <div className="empty"><strong>The trash is empty</strong><span>Notes, folders and files you move to the trash appear here.</span></div>}
       <ul className="lines">{items?.map((item) => (
         <li key={item.id}><Icon name={item.kind} /><div><strong>{item.path.replace(/\.md$/i, "")}</strong><small>{item.kind === "folder" ? `${count(item.files, "file")}, deleted` : "Deleted"} {ago(item.deletedAt).toLowerCase()} by {item.deletedBy}</small></div>
-          {canEdit && <button type="button" className="button" disabled={busy !== ""} onClick={async () => {
+          <div className="buttons">{canEdit && <button type="button" className="button" disabled={busy !== ""} onClick={async () => {
             setBusy(item.id); setError("");
             try { await api("POST", `/vaults/${vault.id}/trash/restore`, { id: item.id }); await load(); say(`Restored to ${item.path}.`); navigate(item.kind === "note" ? noteUrl(vault.id, item.path) : folderUrl(vault.id, item.kind === "folder" ? item.path : parentOf(item.path))); }
             catch (e) { setError(messageOf(e)); } finally { setBusy(""); }
-          }}>{busy === item.id ? "Restoring…" : "Restore"}</button>}</li>
+          }}>{busy === item.id ? "Restoring…" : "Restore"}</button>}
+          {vault.owner && <button type="button" className="button" disabled={busy !== ""} onClick={() => setEmptying({ items: [item], all: false })}>Delete for good</button>}</div></li>
       ))}</ul>
+      {emptying && <Emptying vault={vault.id} {...emptying} close={() => setEmptying(null)} done={(text) => { setEmptying(null); void load(); say(text); }} />}
     </Page>
+  );
+}
+
+/** Says plainly what is lost and what stays before anything is removed. */
+function Emptying({ vault, items, all, close, done }: { vault: string; items: TrashItem[]; all: boolean; close: () => void; done: (text: string) => void }) {
+  const lost = items.reduce((n, i) => n + i.lost, 0);
+  const kept = items.reduce((n, i) => n + i.files, 0) - lost;
+  const only = items.flatMap((i) => i.only).slice(0, 100);
+  const name = items[0]!.path.replace(/\.md$/i, "");
+  return (
+    <Dialog title={all ? `Empty the trash (${count(items.length, "item")})?` : `Delete “${name}” for good?`} onClose={close}>
+      <Form submit={all ? "Empty the trash" : "Delete for good"} danger cancel={close} action={async () => {
+        await api("POST", `/vaults/${vault}/trash/empty`, { ids: items.map((i) => i.id) });
+        done(all ? "The trash is empty." : `“${name}” was deleted.`);
+      }}>
+        {lost > 0 && <div className="notice"><strong>Gone for good: {count(lost, "file")}</strong><p>{lost === 1 ? "It was" : "They were"} never recorded in the vault’s history, so nobody can bring {lost === 1 ? "it" : "them"} back.</p>
+          <ul>{only.map((p, i) => <li key={i}>{p}</li>)}{lost > only.length && <li>and {lost - only.length} more</li>}</ul></div>}
+        {kept > 0 && <><p><strong>Stays in the vault’s history: {count(kept, "file")}</strong></p>
+          <p>{kept === 1 ? "Its text and earlier versions stay" : "Their text and earlier versions stay"} in Git, and in any Git copy of this vault. You can still bring {kept === 1 ? "it" : "them"} back from <Link href={`/recent/${vault}`}>Recent changes</Link>. So this does not erase private text, and frees little space.</p></>}
+        {!lost && !kept && <p>There are no files in {items.length === 1 ? "it" : "them"}, only empty folders.</p>}
+      </Form>
+    </Dialog>
   );
 }
 

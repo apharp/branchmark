@@ -103,7 +103,7 @@ Restoring only works into empty folders, so it cannot replace anything.
 - Everyone has to sign in again. API tokens work, including any you revoked after the backup was made, so look through them under Settings.
 - A folder you had opened in place comes back inside the vault folder. Its original address is not touched.
 
-To get back one note, use History or the trash in the app instead.
+To get back one note, use History, Recent changes or the trash in the app instead.
 
 ## Upgrade
 
@@ -135,9 +135,9 @@ Rebuild now and then even without a new version, to pick up fixes to Git and the
 - **Not tested:** Safari, Firefox, phones, screen readers, a real power cut, and AI apps other than Claude Code and the standard MCP clients. The Intel and AMD version was tested only in emulation.
 - **AI apps that need a sign-in page** instead of a token, such as ChatGPT and the Claude apps, cannot connect.
 - **Other programs** may edit the same files. If one writes at the very moment Branchmark does, its change can be lost. The gap is a few milliseconds.
-- **Links:** `[[Note]]` links are plain text. Moving a note warns about links that will break but does not change them.
+- **Links:** a move or rename in Branchmark updates links in other notes. A move by another program does not, but Broken links in the vault menu lists what stopped working. Notes over 2 MB are not checked.
 - **Sizes:** notes open up to 2 MB. Added files can be up to 25 MB. A folder with over 100,000 items cannot be opened as a vault.
-- **History keeps everything.** Deleting a note or picture does not free its space, and the trash cannot be emptied yet. A password saved in a note stays in history.
+- **History keeps everything.** Deleting a note or picture does not free its space, and neither does emptying the trash. A password saved in a note stays in history, and in any Git copy. Only files Git never held are gone for good, and the app names them first.
 - **Empty folders** are not in Git. Backups and the trash do keep them.
 - **Saving:** notes save after a minute without typing, or only when you save if you choose that. Until then edits are in that browser only, so an AI or another device can change the same note first. The app then asks you which version to keep.
 - **Privacy:** notes are not encrypted on disk. Anyone who can read the vault folder can read them.

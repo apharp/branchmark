@@ -18,6 +18,8 @@ const SHAPES = {
   close: <path d="M6 6l12 12M18 6L6 18" />,
   dots: <path d="M5 12h.01M12 12h.01M19 12h.01" strokeWidth="3" />,
   link: <path d="M10 14a4 4 0 0 0 6 .4l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-6-.4l-3 3a4 4 0 0 0 5.7 5.7l1-1" />,
+  backlinks: <><path d="M20 4v16M4 12h11" /><path d="M11 7l5 5-5 5" /></>,
+  wiki: <><path d="M8 4H4.5v16H8M16 4h3.5v16H16" /><path d="M9 12h6" /></>,
   code: <path d="M8 7l-5 5 5 5M16 7l5 5-5 5" />,
   list: <><path d="M9 6h11M9 12h11M9 18h11" /><path d="M4.5 6h.01M4.5 12h.01M4.5 18h.01" strokeWidth="3" /></>,
   task: <><path d="M4 5h16v14H4z" /><path d="M8 12l3 3 5-6" /></>,

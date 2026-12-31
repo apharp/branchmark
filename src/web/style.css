@@ -137,7 +137,7 @@ main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .tabs { display: flex; flex-wrap: wrap; gap: 4px 20px; border-bottom: 1px solid var(--line); }
 .tabs a { padding: 8px 0; color: var(--mut); text-decoration: none; font-weight: 500; border-bottom: 2px solid transparent; margin-bottom: -1px; }
 .tabs [aria-current] { color: var(--ink); border-color: var(--acc); }
-.lines li > .buttons { flex: none; }
+.lines li > .buttons { flex: none; flex-flow: row nowrap; }
 .phone .lines li:has(> .buttons) { flex-wrap: wrap; }
 .lines select { height: 38px; padding: 0 8px; border: 1px solid var(--edge); border-radius: 6px; background: var(--bg); }
 .steps { margin: 0; padding-left: 22px; display: flex; flex-direction: column; gap: 14px; }
@@ -338,3 +338,38 @@ mark { background: var(--ambg); color: var(--amb); font-weight: 600; }
 .tok-propertyName, .tok-definition, .tok-labelName { font-weight: 600; }
 
 @media (prefers-reduced-motion: no-preference) { .chevron svg { transition: transform .12s; } }
+
+/* Links between notes */
+.missing { padding: 0; color: var(--mut); text-decoration: underline dashed; text-underline-offset: 3px; cursor: pointer; text-align: left; }
+.live a.lp-missing { color: var(--mut); text-decoration: underline dashed; }
+.backlinks { display: flex; flex-direction: column; gap: 2px; padding: 0 8px 16px; }
+.backlinks a { display: flex; flex-direction: column; gap: 3px; padding: 9px 10px; border-radius: 6px; font-size: 15px; line-height: 1.4; color: inherit; text-decoration: none; overflow-wrap: anywhere; }
+.backlinks a:hover { background: var(--sel); }
+.backlinks strong { font-weight: 500; }
+.backlinks span { color: var(--mut); font-size: 14px; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.update { display: flex; flex-direction: column; gap: 6px; font-size: 15px; }
+.update ul { padding: 6px 0 0 20px; max-height: 160px; overflow: auto; }
+.change { flex-wrap: wrap; }
+.change > .error, .change > .diff, .change > .files, .files li > .diff { flex: 1 0 100%; }
+.files { padding-left: 20px; }
+.files li { flex-wrap: wrap; }
+.segments.filter { margin: 12px 0; width: fit-content; }
+.segments.filter button { flex: auto; white-space: nowrap; }
+.phone .segments.filter button { padding: 4px 11px; }
+.phone .lines li:has(> .buttons) > div:not(.buttons) { flex-basis: calc(100% - 40px); }
+.phone .lines li > .buttons { margin-left: auto; }
+.buttons.above { margin: 12px 0; }
+.cm-editor .cm-tooltip.cm-tooltip-autocomplete { border: 1px solid var(--edge); border-radius: 8px; background: var(--bg); color: inherit; box-shadow: 0 6px 24px rgb(0 0 0 / .18); overflow: hidden; }
+.cm-editor .cm-tooltip.cm-tooltip-autocomplete > ul { font-family: inherit; font-size: 15px; max-height: 280px; }
+.cm-editor .cm-tooltip.cm-tooltip-autocomplete > ul > li { padding: 7px 12px; line-height: 1.35; }
+.cm-editor .cm-tooltip.cm-tooltip-autocomplete > ul > li[aria-selected] { background: var(--sel); color: inherit; }
+.cm-editor .cm-completionDetail { color: var(--mut); font-style: normal; font-size: 13px; }
+.cm-editor .cm-completionMatchedText { text-decoration: none; font-weight: 600; }
+/* With a panel open there is less room for the buttons above a note. */
+.app:not(.phone) .bar { container-type: inline-size; }
+@container (max-width: 760px) {
+  .tools button { min-width: 29px; padding: 0 5px; }
+  .bar .segments button { padding: 4px 9px; }
+  .bar .icon { width: 30px; }
+  .bar .status { flex-basis: 90px; }
+}
