@@ -7,6 +7,7 @@ Ideas for a later version. Nothing here is built, promised or scheduled, and the
 | [Encrypted vaults](#encrypted-vaults) | Large |
 | [Create accounts at single sign-on](#create-accounts-at-single-sign-on) | Small to medium |
 | [Several vaults for one AI app](#several-vaults-for-one-ai-app) | Medium |
+| [Adjustable left column](#adjustable-left-column) | Small |
 | [Smaller ideas](#smaller-ideas) | Small |
 
 ## Encrypted vaults
@@ -46,6 +47,15 @@ To decide:
 - **Changing the choice later:** whether vaults can be added to or taken off a token or connection under Settings, without making a new one.
 - **Searching:** one vault at a time, or all the chosen ones at once.
 - **Mixing vaults:** an app that opens several can carry text from one into another, which matters when some are shared with other people.
+
+## Adjustable left column
+
+Drag the edge of the left column in the web app to make it wider or narrower, so that long names and deep folders fit. The browser remembers the width.
+
+To decide:
+
+- **Limits:** how narrow and how wide it may get, and whether a double click on the edge brings back the usual width.
+- **Without a mouse:** how to change the width with the keyboard. Phones would keep the layout they have.
 
 ## Smaller ideas
 
