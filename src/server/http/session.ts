@@ -61,7 +61,8 @@ export function registerSignIn(api: FastifyInstance, origin: string, accounts: A
       return reply.code(401).send({ error: { code: "SIGNED_OUT", message: "Sign in first." } });
   });
 
-  const attempt = { max: attemptsPerMinute, timeWindow: 60_000 };
+  // One person can easily have a whole /48 of IPv6 addresses.
+  const attempt = { max: attemptsPerMinute, timeWindow: 60_000, ipv6Subnet: 48 };
   api.post("/session", { bodyLimit: SMALL, config: { public: true, rateLimit: attempt } }, async (request, reply) => {
     const { username, password: given } = input(z.strictObject({ username: z.string().max(200), password }), request.body);
     const found = await inTurn(() => accounts.signIn(username, given));

@@ -21,6 +21,7 @@ const STATUS: Record<ErrorCode, number> = {
 };
 /** Room for the largest note once written as JSON. */
 const MAX_BODY = 8 * 1024 * 1024;
+const TOO_MANY = "Too many requests. Wait a minute and try again.";
 
 export interface Limits { /** Requests per minute from one address. */ all: number; signIn: number }
 export type Report = (message: string, error: unknown) => void;
@@ -32,17 +33,21 @@ export async function createApp(config: Pick<Config, "origin" | "hosts" | "trust
   const app = Fastify({ bodyLimit: MAX_BODY, requestTimeout: 300_000, trustProxy: config.trustedProxies.length ? config.trustedProxies : false });
   app.removeContentTypeParser("text/plain"); // JSON only, which other sites cannot send without asking first
 
+  // Counted before anything else, so that refused requests and pages count too. Only sign-in and tokens have limits of their own as well.
+  await app.register(rateLimit, { global: false, max: limits.all, timeWindow: 60_000 });
+  const count = app.createRateLimit();
   const checkHost = hostHeaderValidation(config.hosts);
   app.addHook("onRequest", async (request, reply) => {
     reply.headers({ "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer", "Cache-Control": "no-store",
       "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'" });
     if (request.routeOptions.url === "/healthz" || request.routeOptions.url === "/readyz") return; // asked for by address, and they reveal nothing
+    const counted = await count(request);
+    if (!counted.isAllowed && counted.isExceeded) return fail(reply.header("Retry-After", counted.ttlInSeconds), 429, "LIMIT_EXCEEDED", TOO_MANY);
     await (checkHost as (a: typeof request, b: typeof reply) => Promise<void>)(request, reply);
     if (reply.sent) return reply;
     const { origin } = request.headers;
     if (origin !== undefined && origin !== config.origin) return fail(reply, 403, "PERMISSION_DENIED", "Requests from other sites are not allowed.");
   });
-  await app.register(rateLimit, { max: limits.all, timeWindow: 60_000, allowList: (request) => ["/healthz", "/readyz"].includes(request.routeOptions.url ?? "") });
 
   app.setErrorHandler((error: Error & { statusCode?: number }, request, reply) => {
     if (error instanceof VaultError) {
@@ -51,7 +56,7 @@ export async function createApp(config: Pick<Config, "origin" | "hosts" | "trust
       return reply.code(status).send({ error: publicError(error) });
     }
     // Fastify's own refusals: bad JSON, too large, too many requests.
-    if (error.statusCode === 429) return fail(reply, 429, "LIMIT_EXCEEDED", "Too many requests. Wait a minute and try again.");
+    if (error.statusCode === 429) return fail(reply, 429, "LIMIT_EXCEEDED", TOO_MANY);
     if (error.statusCode === 413) return fail(reply, 413, "LIMIT_EXCEEDED", "That is too large.");
     if (error.statusCode && error.statusCode < 500) return fail(reply, error.statusCode, "INVALID_INPUT", "The request could not be read. Send JSON.");
     report(`${request.method} ${request.routeOptions.url}`, error);

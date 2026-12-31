@@ -80,6 +80,8 @@ const STEPS = [`
     kind TEXT NOT NULL CHECK (kind IN ('access', 'refresh')), expires INTEGER NOT NULL, used INTEGER
   ) STRICT;
   CREATE INDEX issued_connection ON issued (connection_id);
+`, `
+  ALTER TABLE issued ADD COLUMN parent TEXT;
 `];
 /** How long an app that a person let in can use one access token, and how long it may stay away before it has to ask again. */
 const ACCESS_MS = 60 * 60_000;
@@ -395,25 +397,31 @@ export class Accounts {
     });
     return { id, tokens: tokens! };
   }
-  #issue(connection: string, now: number): IssuedTokens {
+  /** `parent` is the hash of the refresh token that was swapped for these. */
+  #issue(connection: string, now: number, parent: string | null = null): IssuedTokens {
     const [access, refresh] = [`bmo_${randomBytes(32).toString("base64url")}`, `bmr_${randomBytes(32).toString("base64url")}`];
     this.#db.prepare("DELETE FROM issued WHERE connection_id = ? AND expires <= ?").run(connection, now);
-    const add = this.#db.prepare("INSERT INTO issued (hash, connection_id, kind, expires) VALUES (?, ?, ?, ?)");
-    add.run(digest(access), connection, "access", now + ACCESS_MS);
-    add.run(digest(refresh), connection, "refresh", now + REFRESH_MS);
+    const add = this.#db.prepare("INSERT INTO issued (hash, connection_id, kind, expires, parent) VALUES (?, ?, ?, ?, ?)");
+    add.run(digest(access), connection, "access", now + ACCESS_MS, parent);
+    add.run(digest(refresh), connection, "refresh", now + REFRESH_MS, parent);
     return { access, refresh, seconds: ACCESS_MS / 1000 };
   }
-  /** Swaps a refresh token for new tokens. Each works once. One that comes back later was copied, and that ends the connection for everyone who has it. */
+  /**
+   * Swaps a refresh token for new tokens. Each works once. One that comes back later was copied, and that ends the connection for everyone who has it.
+   * One that comes back at once may only be a lost answer, so it gets new tokens too. But only one of those may be used to go on: a second one means that two sides are using the connection.
+   */
   refresh(token: string, client: string, now = Date.now()): IssuedTokens | null {
     let tokens: IssuedTokens | null = null;
     this.#transaction(() => {
-      const row = this.#db.prepare("SELECT i.hash, i.connection_id AS id, i.used FROM issued i JOIN tokens t ON t.id = i.connection_id WHERE i.hash = ? AND i.kind = 'refresh' AND i.expires > ? AND t.client = ?")
-        .get(digest(token), now, client) as { hash: string; id: string; used: number | null } | undefined;
+      const row = this.#db.prepare("SELECT i.hash, i.parent, i.connection_id AS id, i.used FROM issued i JOIN tokens t ON t.id = i.connection_id WHERE i.hash = ? AND i.kind = 'refresh' AND i.expires > ? AND t.client = ?")
+        .get(digest(token), now, client) as { hash: string; parent: string | null; id: string; used: number | null } | undefined;
       if (!row) return;
       if (row.used !== null && now - row.used > REUSE_MS) return this.endConnection(row.id);
+      const wentOn = this.#db.prepare("SELECT 1 FROM issued WHERE connection_id = ? AND kind = 'refresh' AND used IS NOT NULL AND hash <> ? AND parent IN (?, ?)").get(row.id, row.hash, row.hash, row.parent);
+      if (wentOn) return this.endConnection(row.id);
       if (!this.currentGrant(row.id, now)) return; // expired, or the person lost access
       this.#db.prepare("UPDATE issued SET used = ? WHERE hash = ? AND used IS NULL").run(now, row.hash);
-      tokens = this.#issue(row.id, now);
+      tokens = this.#issue(row.id, now, row.hash);
     });
     return tokens;
   }
