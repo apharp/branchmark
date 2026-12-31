@@ -139,7 +139,7 @@ If you build it yourself, rebuild now and then even without a new version, to pi
 ## Limits
 
 - **Not tested:** Safari, Firefox, phones, screen readers, a real power cut, and AI apps other than Claude Code and the standard MCP clients.
-- **AI apps that need a sign-in page** (OAuth) instead of a token, such as ChatGPT, cannot connect. See [Connect AI apps](ai-apps.md#chatgpt).
+- **AI apps** can connect by signing in or with a token, but not every app can do either. See [Connect AI apps](ai-apps.md).
 - **Other programs** may edit the same files. If one writes at the very moment Branchmark does, its change can be lost. The gap is a few milliseconds.
 - **Links:** a move or rename in Branchmark updates links in other notes. A move by another program does not, but Broken links in the vault menu lists what stopped working. Notes over 2 MB are not checked.
 - **Sizes:** notes open up to 2 MB. Added files can be up to 25 MB. A folder with over 100,000 items cannot be opened as a vault.
