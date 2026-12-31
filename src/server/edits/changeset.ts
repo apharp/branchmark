@@ -33,7 +33,7 @@ export function applyChangeSet(original: Uint8Array, changes: ChangeSetJson): Ui
   const { bom, text } = decodeNote(original);
   const eol = dominantEol(text);
   let at = 0;
-  let out = "";
+  const out: string[] = [];
 
   const advance = (units: number): string => {
     if (!Number.isSafeInteger(units) || units < 0) throw invalid();
@@ -47,8 +47,14 @@ export function applyChangeSet(original: Uint8Array, changes: ChangeSetJson): Ui
   const push = (part: string) => {
     if (!part) return;
     // A lone CR meeting an LF would fuse two line breaks into one.
-    if (part.startsWith("\n")) out = out.replace(/\r+$/, (run) => "\n".repeat(run.length));
-    out += part;
+    if (part.startsWith("\n")) for (let i = out.length - 1; i >= 0; i--) {
+      const last = out[i]!;
+      let end = last.length;
+      while (end > 0 && last[end - 1] === "\r") end--;
+      if (end < last.length) out[i] = last.slice(0, end) + "\n".repeat(last.length - end);
+      if (end > 0) break;
+    }
+    out.push(part);
   };
 
   for (const section of changes) {
@@ -61,7 +67,7 @@ export function applyChangeSet(original: Uint8Array, changes: ChangeSetJson): Ui
     }
   }
   if (at !== text.length) throw invalid();
-  return new TextEncoder().encode((bom ? BOM : "") + out);
+  return new TextEncoder().encode((bom ? BOM : "") + out.join(""));
 }
 
 const invalid = () => new VaultError("PRECONDITION_FAILED", "The edit does not match this version of the note.");

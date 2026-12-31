@@ -10,6 +10,10 @@ declare module "fastify" {
   interface FastifyContextConfig { public?: boolean }
 }
 
+/** The most a request from someone who is not signed in may hold. */
+const SMALL = 32 * 1024;
+const MAX_WAITING = 20;
+
 /** The signed-in user. Every route has one, except those marked public. */
 export const userOf = (request: FastifyRequest) => request.user!;
 
@@ -24,6 +28,15 @@ export function registerSignIn(api: FastifyInstance, origin: string, accounts: A
   const cookie = (value: string, seconds: number) => `${name}=${value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${seconds}${secure ? "; Secure" : ""}`;
   /** Hashing uses 64 MB each time, so attempts take turns. */
   let turn: Promise<unknown> = Promise.resolve();
+  let waiting = 0;
+  const inTurn = <T>(work: () => Promise<T>): Promise<T> => {
+    // Many addresses at once could otherwise build a queue that locks everyone out.
+    if (waiting >= MAX_WAITING) throw new VaultError("LIMIT_EXCEEDED", "Too many people are signing in. Try again in a moment.");
+    waiting++;
+    const run = turn.then(work).finally(() => { waiting--; });
+    turn = run.catch(() => {});
+    return run;
+  };
 
   api.decorateRequest("user", null);
   api.decorateRequest("session", null);
@@ -38,11 +51,9 @@ export function registerSignIn(api: FastifyInstance, origin: string, accounts: A
       return reply.code(401).send({ error: { code: "SIGNED_OUT", message: "Sign in first." } });
   });
 
-  api.post("/session", { config: { public: true, rateLimit: { max: attemptsPerMinute, timeWindow: 60_000 } } }, async (request, reply) => {
+  api.post("/session", { bodyLimit: SMALL, config: { public: true, rateLimit: { max: attemptsPerMinute, timeWindow: 60_000 } } }, async (request, reply) => {
     const { username, password } = input(z.strictObject({ username: z.string().max(200), password: z.string().max(4096) }), request.body);
-    const attempt = turn.then(() => accounts.signIn(username, password));
-    turn = attempt.catch(() => {});
-    const found = await attempt;
+    const found = await inTurn(() => accounts.signIn(username, password));
     if (!found) return reply.code(401).send({ error: { code: "WRONG_PASSWORD", message: "That username and password do not match." } });
     if (request.session) accounts.signOut(request.session);
     reply.header("Set-Cookie", cookie(found.session, SESSION_MS / 1000));
@@ -51,14 +62,12 @@ export function registerSignIn(api: FastifyInstance, origin: string, accounts: A
   /** Whether the first user still has to be created. */
   const setup = () => ({ needed: accounts.users().length === 0, code: setupCode !== null });
   api.get("/setup", { config: { public: true } }, async () => setup());
-  api.post("/setup", { config: { public: true, rateLimit: { max: attemptsPerMinute, timeWindow: 60_000 } } }, async (request, reply) => {
+  api.post("/setup", { bodyLimit: SMALL, config: { public: true, rateLimit: { max: attemptsPerMinute, timeWindow: 60_000 } } }, async (request, reply) => {
     const { username, password, code } = input(z.strictObject({ username: z.string().max(200), password: z.string().max(4096), code: z.string().max(200).default("") }), request.body);
     if (!setup().needed) throw new VaultError("ALREADY_EXISTS", "Branchmark is already set up. Sign in instead.");
     if (setupCode !== null && !timingSafeEqual(digest(code.trim().toLowerCase()), digest(setupCode)))
       throw new VaultError("PERMISSION_DENIED", "That setup code is not right. The server prints it when it starts.");
-    const attempt = turn.then(() => accounts.createUser(username, password, { first: true }));
-    turn = attempt.catch(() => {});
-    await attempt;
+    await inTurn(() => accounts.createUser(username, password, { first: true }));
     const { user, session } = (await accounts.signIn(username, password))!;
     return reply.header("Set-Cookie", cookie(session, SESSION_MS / 1000)).code(201).send({ user: about(user) });
   });

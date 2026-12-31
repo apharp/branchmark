@@ -1,0 +1,8 @@
+*
+!package.json
+!package-lock.json
+!vitest.config.ts
+!tsconfig.json
+!src/web
+!tests
+**/.DS_Store

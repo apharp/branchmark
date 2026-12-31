@@ -27,6 +27,8 @@ const SCHEMA = `
 const WEIGHTS = "10.0, 3.0, 5.0, 5.0, 1.0"; // in column order
 /** Private characters that mark matches inside a snippet. Removed from indexed text. */
 const [OPEN, CLOSE] = ["\uE000", "\uE001"];
+/** Longer properties are not read for tags, because parsing them holds up the server. */
+const MAX_YAML = 100_000;
 /** How long to trust the index before comparing it with the disk again. Catches changes nothing reported. */
 const RECHECK_MS = 30_000;
 
@@ -213,7 +215,7 @@ export function matchExpression(query: string): string {
 
 function tagsOf(text: string): string {
   const yaml = /^---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/.exec(text)?.[1];
-  if (!yaml) return "";
+  if (!yaml || yaml.length > MAX_YAML) return "";
   try {
     const { tags, tag } = (parse(yaml, { logLevel: "silent" }) ?? {}) as { tags?: unknown; tag?: unknown };
     return [tags, tag].flat().filter((t) => typeof t === "string" || typeof t === "number").join(" ");

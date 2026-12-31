@@ -1,0 +1,14 @@
+# Adds a real HTTPS proxy in front of the ordinary compose file, for the release tests.
+services:
+  branchmark:
+    networks:
+      default:
+  proxy:
+    image: caddy:2.10-alpine
+    command: caddy reverse-proxy --from https://notes.localhost --to branchmark:8080 --internal-certs
+    ports: !override ["127.0.0.1:${HTTPS_PORT}:443"]
+    networks:
+      default: { ipv4_address: "${PROXY_ADDRESS}" }
+networks:
+  default:
+    ipam: { config: [{ subnet: "${SUBNET}" }] }

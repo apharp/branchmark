@@ -4,7 +4,7 @@ import { isHidden, isNote } from "./paths.ts";
 import { MAX_NOTE_BYTES } from "./vault.ts";
 
 /** Destinations of Markdown links, images and reference definitions. Good enough for a warning. */
-const DESTINATION = /\](?:\(|:)[ \t]*(?:<([^>\n]+)>|([^\s)]+))/g;
+const DESTINATION = /\](?:\(|:)[ \t]*(?:<([^<>\n]+)>|([^\s)]+))/g;
 
 function target(from: string, destination: string): string | null {
   if (/^([a-z][a-z0-9+.-]*:|[/#?])/i.test(destination)) return null;

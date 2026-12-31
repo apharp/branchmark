@@ -151,8 +151,21 @@ export class Accounts {
   }
 
   /** For server upkeep only. Requests use vaultsFor(). */
-  allVaults(): { id: string; folder: string }[] {
-    return this.#db.prepare("SELECT id, folder FROM vaults ORDER BY id").all() as { id: string; folder: string }[];
+  allVaults(): { id: string; name: string; folder: string }[] {
+    return this.#db.prepare("SELECT id, name, folder FROM vaults ORDER BY id").all() as { id: string; name: string; folder: string }[];
+  }
+
+  /** Says where a vault is after it was restored from a backup. */
+  setVaultFolder(id: string, folder: string) {
+    this.#changedOne(this.#db.prepare("UPDATE vaults SET folder = ? WHERE id = ?").run(folder, id), "vault");
+  }
+
+  /** Writes a consistent copy to a new file, without anyone's sign-ins. */
+  copyTo(file: string) {
+    closeSync(openSync(file, "wx", 0o600));
+    this.#db.prepare("VACUUM INTO ?").run(file);
+    const copy = new DatabaseSync(file);
+    try { copy.exec("DELETE FROM sessions; VACUUM"); } finally { copy.close(); }
   }
 
   /** The vaults an active user can open. Every access check goes through this query. */

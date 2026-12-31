@@ -24,7 +24,7 @@ export type Report = (message: string, error: unknown) => void;
 export async function createApp(config: Pick<Config, "origin" | "hosts" | "trustedProxies">, accounts: Accounts, vaults: Vaults,
   report: Report, limits: Limits = { all: 1200, signIn: 10 },
   { web = null, setupCode = null }: { /** The built web app's folder. */ web?: string | null; /** Asked for when the first user is created. */ setupCode?: string | null } = {}): Promise<FastifyInstance> {
-  const app = Fastify({ bodyLimit: MAX_BODY, trustProxy: config.trustedProxies.length ? config.trustedProxies : false });
+  const app = Fastify({ bodyLimit: MAX_BODY, requestTimeout: 300_000, trustProxy: config.trustedProxies.length ? config.trustedProxies : false });
   app.removeContentTypeParser("text/plain"); // JSON only, which other sites cannot send without asking first
 
   const checkHost = hostHeaderValidation(config.hosts);

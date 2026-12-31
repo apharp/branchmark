@@ -21,6 +21,9 @@ export interface Place { root: number; path: string }
 /** Branchmark's own program files. */
 const PROGRAM = resolve(import.meta.dirname, "../../..");
 
+/** How often to see whether a vault's history needs packing. */
+const PACK_MS = 60 * 60 * 1000;
+
 interface Opened { vault: Vault; index: SearchIndex }
 
 /** Creates and opens vaults. The only way for a request to reach a Vault, so access is always checked. */
@@ -176,16 +179,24 @@ export class Vaults {
     return (await this.#open.get(vaultId)!).index.rebuild();
   }
 
-  /** Keeps recording outside changes in every vault opened so far. Returns a function that stops it. */
+  /** Keeps recording outside changes in every vault opened so far, and packs their history. Returns a function that stops it. */
   watch(everyMs = 5_000, report: (vaultId: string, error: unknown) => void = () => {}) {
     let timer: NodeJS.Timeout | undefined;
     let stopped = false;
+    const packed = new Map<string, number>();
     const pass = async () => {
+      const from = performance.now();
       for (const [id, vault] of [...this.#open]) {
         if (stopped) return;
-        await vault.then((o) => o.vault.recordOutside()).catch((error) => report(id, error)); // one bad vault must not stop the others
+        await vault.then(async (o) => {
+          await o.vault.recordOutside();
+          if (Date.now() - (packed.get(id) ?? 0) < PACK_MS) return;
+          packed.set(id, Date.now());
+          await o.vault.pack();
+        }).catch((error) => report(id, error)); // one bad vault must not stop the others
       }
-      if (!stopped) timer = setTimeout(pass, everyMs);
+      // Large vaults on slow disks are checked less often, so that checking never takes more than about 2% of the time.
+      if (!stopped) timer = setTimeout(pass, Math.min(Math.max(everyMs, (performance.now() - from) * 50), 60_000));
     };
     timer = setTimeout(pass, everyMs);
     return () => { stopped = true; clearTimeout(timer); };

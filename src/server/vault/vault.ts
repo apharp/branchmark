@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { link, lstat, mkdir, open, readFile, readdir, rename, rm, stat } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { VaultError } from "../errors.ts";
+import { waitForLock } from "../lock.ts";
 import { Git, blobId, type GitFile } from "../git/git.ts";
 import { compare, history, readVersion, type Version } from "./history.ts";
 import { MANY, OutsideScanner, SETTLE_MS, changeKey, keyPaths, visible, type HeldChange, type OutsideChange } from "./outside.ts";
@@ -41,6 +42,9 @@ export type Step = (typeof STEPS)[number] | (typeof ITEM_STEPS)[number];
 
 /** Notes larger than this are listed, moved and kept in history, but not opened, edited or searched inside. */
 export const MAX_NOTE_BYTES = 2 * 1024 * 1024;
+
+/** How long a change waits for a backup of the same vault. */
+const MAX_WAIT_MS = 60_000;
 
 /** Something changed in the vault. Never carries note content. */
 export interface VaultEvent {
@@ -107,6 +111,8 @@ export class Vault {
   readonly git: Git;
   #pending: string;
   #work: string;
+  /** Held during every change, so a backup by another process never copies half of one. */
+  #lock: string;
   #trash: Trash;
   #scanner: OutsideScanner;
   /** When each outside change was first seen in its present state. */
@@ -120,6 +126,7 @@ export class Vault {
     this.git = new Git(root);
     this.#pending = join(state, "pending");
     this.#work = join(state, "work");
+    this.#lock = join(state, "vault.lock");
     this.#trash = new Trash(state);
     this.#scanner = new OutsideScanner(this.git);
     this.#onStep = onStep;
@@ -128,12 +135,15 @@ export class Vault {
   static async open(root: string, state: string, onStep: (step: Step) => void | Promise<void> = () => {}) {
     const vault = new Vault(root, state, onStep);
     await vault.git.assertSafe();
-    await rm(vault.#work, { recursive: true, force: true }); // private Git indexes only
     await mkdir(vault.#pending, { recursive: true });
-    await mkdir(vault.#work, { recursive: true });
-    await mkdir(join(state, "trash"), { recursive: true, mode: 0o700 });
-    await vault.#recover();
-    await vault.#trash.prepare();
+    const unlock = await waitForLock(vault.#lock);
+    try {
+      await rm(vault.#work, { recursive: true, force: true }); // private Git indexes only
+      await mkdir(vault.#work, { recursive: true });
+      await mkdir(join(state, "trash"), { recursive: true, mode: 0o700 });
+      await vault.#recover();
+      await vault.#trash.prepare();
+    } finally { unlock(); }
     return vault;
   }
 
@@ -244,6 +254,15 @@ export class Vault {
       }
       await flush(dirname(file));
       this.#emit({ operation: "outside", paths: [path] });
+    });
+  }
+
+  /** Packs Git's many small files into one once there are over `most`. Removes nothing: every version stays. */
+  pack(most = 2_000): Promise<boolean> {
+    return this.#exclusive(async () => {
+      if (Number.parseInt(await this.git.text(["count-objects"])) <= most || await this.#scanner.busy()) return false;
+      await this.git.raw(["-c", "core.fsync=all", "repack", "-d", "-l", "-q"]);
+      return true;
     });
   }
 
@@ -416,7 +435,10 @@ export class Vault {
   }
 
   #exclusive<T>(work: () => Promise<T>): Promise<T> {
-    const run = this.#tail.then(async () => { await this.#recover(); return work(); });
+    const run = this.#tail.then(async () => {
+      const unlock = await waitForLock(this.#lock, MAX_WAIT_MS);
+      try { await this.#recover(); return await work(); } finally { unlock(); }
+    });
     this.#tail = run.catch(() => {});
     return run;
   }

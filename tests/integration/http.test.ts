@@ -85,6 +85,17 @@ describe("signing in", () => {
     expect((await andy.call("GET", "/vaults")).body.vaults).toHaveLength(1);
   });
 
+  it("keeps strangers from filling the sign-in queue or the memory", async () => {
+    const { app, close } = await makeServer();
+    const post = (payload: object) => app.inject({ method: "POST", url: "/api/session", headers: { origin: ORIGIN, host: "notes.example.com" }, payload });
+    const statuses = (await Promise.all(Array.from({ length: 24 }, () => post({ username: "nobody", password: "x" })))).map((r) => r.statusCode);
+    expect(statuses.filter((s) => s === 401)).toHaveLength(20);
+    expect(statuses.filter((s) => s === 413)).toHaveLength(4);
+    expect((await post({ username: "nobody", password: "x" })).statusCode).toBe(401); // the queue empties again
+    expect((await post({ username: "nobody", password: "x".repeat(40_000) })).statusCode).toBe(413);
+    await close();
+  });
+
   it("asks for a session on every API route", async () => { // T10
     const { app } = server;
     const routes = app.printRoutes({ commonPrefix: false });

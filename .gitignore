@@ -3,6 +3,7 @@ dist/
 /vault/
 /state/
 /notes/
+/backup/
 .env
 .DS_Store
 *.log

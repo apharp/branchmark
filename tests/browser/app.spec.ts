@@ -114,8 +114,8 @@ test("editing changes one line, keeps mixed line endings, and saves on its own",
   // Leaving the note saves it at once.
   await page.getByRole("treeitem", { name: "Projects", exact: true }).last().getByRole("button").first().click();
   await expect.poll(() => app.disk("Mixed.md"), { timeout: 2_500 }).toBe("first\r\n- [ ] second line\nthird\r\nfourth\r\n");
-  const { entries } = await vault.api("GET", `/vaults/${vault.id}/history?path=Mixed.md`);
-  expect(entries.map((e: { action: string }) => e.action)).toEqual(["edited", "edited", "edited", "created"]);
+  // The commit follows the file by a moment.
+  await expect.poll(async () => (await vault.api("GET", `/vaults/${vault.id}/history?path=Mixed.md`)).entries.map((e: { action: string }) => e.action)).toEqual(["edited", "edited", "edited", "created"]);
 });
 
 test("an AI edit appears in an open note, conflicts keep both texts, and History restores", async ({ app, page, vault }) => { // T07, T15

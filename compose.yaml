@@ -15,6 +15,8 @@ services:
       - ${STATE_DIR:-./state}:/state
       # Notes you already have. The app can open folders inside it, and touches none until you choose one.
       - ${NOTES_DIR:-./notes}:/notes
+      # Backups made with `docker compose exec branchmark node src/server/admin.ts backup /backup`.
+      - ${BACKUP_DIR:-./backup}:/backup
     ports:
       - "127.0.0.1:${APP_PORT:-8080}:8080"
     read_only: true

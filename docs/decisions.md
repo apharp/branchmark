@@ -31,6 +31,16 @@ Interface mock-up: https://claude.ai/artifact/NgLF3NMiLR2pnqGkdcLp1E
 | 20 | Diagrams are drawn by Mermaid in the browser and shown as pictures. | A picture cannot run scripts, load anything or restyle the app, even if Mermaid has a flaw. |
 | 21 | Links like `[[Note]]` are shown as text for now. | Andy's vault had no notes with them when this was built. The plan adds them only if they are common. |
 
+| 22 | A backup is a folder of plain copies: each vault with its `.git`, its trash and unfinished changes, and the account database. It replaces the Git bundle in the plan. *Proposed.* | A bundle leaves out files Git does not track, empty folders and unfinished changes. Plain copies can be read without Branchmark. |
+| 23 | Restore works only into empty folders, and puts vaults that were opened in place inside the vault folder. *Proposed.* | It can never replace notes. |
+
+## How backup works
+
+- Each change to a vault holds `vault.lock` in its state folder, and a backup holds it while copying that vault. The system releases it if the process dies. A change waits up to a minute, then fails without changing anything.
+- Every copied repository is checked with `git fsck`. A digest of all files is stored in `backup.json` and checked before a restore.
+- A backup has a `.part` name until it is complete and on the disk.
+- Sign-ins are not backed up. API tokens are.
+
 ## How moving, trash and history work
 
 - A move, trash or restore is one rename on disk and at most one commit. The journal records it first, so an interrupted one is finished or undone at the next start.
@@ -62,7 +72,8 @@ Interface mock-up: https://claude.ai/artifact/NgLF3NMiLR2pnqGkdcLp1E
 - Notes over 2 MB are listed, moved and kept in history, but not opened, edited or searched inside.
 - The search index is `search.sqlite` in each vault's state folder. It holds note text, can be deleted at any time, and is compared with the disk at least every 30 seconds while someone searches.
 - Live change notices carry paths and revisions, never content. A browser must reload what it shows after connecting, because earlier notices are not replayed.
-- Not built yet: scheduled packing of Git files.
+- Once an hour, a vault with over 2,000 loose Git files has them packed into one. No version is removed.
+- Markdown structure is worked out in a separate thread and given up on after 10 seconds, because some text takes a parser minutes.
 
 ## How the web app works
 
@@ -84,6 +95,24 @@ Interface mock-up: https://claude.ai/artifact/NgLF3NMiLR2pnqGkdcLp1E
 - Files are served with a policy that stops anything in them from running, because an SVG opened on its own is a page. Only pictures open in the browser. The rest download.
 - Files that other programs put in the vault are shown, but like other files that are not notes, they are not committed on their own.
 - `FILE_TYPES` in `src/server/vault/files.ts` and the lists in `src/web/files.ts` must agree. A test checks it.
+
+## Results from the release milestone
+
+`npm run test:image` repeats these on the production image. The speeds are from an Apple M6, with the container limited to two cores and 1 GB of memory.
+
+| Question | Result |
+| --- | --- |
+| Does a backup bring everything back? | Yes, in a clean container: notes, exact old versions, trash, files outside Git, accounts and API tokens (T11). Also when made while notes are being saved and moved. |
+| Is it fast enough with 10,000 notes in six levels of folders? | Yes (T13). Searches took 1 ms and the first index 0.7 s, against a target of 500 ms for a typical search. A folder opened in 0.05 s, and a save took about 0.04 s. |
+| Does a 100 KB note stay responsive? | Yes. It opened in 0.05 s, and a letter was drawn within 20 ms. |
+| What is slow? | Opening 10,000 notes as a new vault takes 13 s. Packing afterwards held up one save for 1.4 s. A backup of them took 3 s outside the container. |
+| What did the security review find? | Three kinds of note text or edits that could hold up the whole server, for minutes in the worst case. All now have limits and tests. Sign-in has a limited queue and small requests, slow requests end after 5 minutes, and npm is gone from the image. `npm audit` found nothing. |
+| Does it work over HTTPS? | Yes, through a Caddy container with a test certificate: web app, live updates, MCP and sign-in limits for each visitor (T10, T12). |
+| What happens when the disk is full? | Saves are refused, and saved notes stay whole (T09). |
+| Does the whole suite pass on the image? | Yes, as an ordinary user and as root, and the browser tests too. The suite also passes on the Intel and AMD image, in emulation. |
+| Untested | Andy's own proxy and server, hosted AI apps, Safari, Firefox, real phones and a real power cut. |
+
+Mermaid stays at 12.4.1. It has no known flaws, and 13 is new.
 
 ## Results from the live preview milestone
 

@@ -1,6 +1,6 @@
 {
   "name": "branchmark",
-  "version": "0.0.0",
+  "version": "1.0.0",
   "private": true,
   "type": "module",
   "engines": {
@@ -12,6 +12,8 @@
     "typecheck": "tsc --noEmit && tsc --noEmit -p src/web",
     "test": "vitest run",
     "test:browser": "playwright test",
+    "speed": "node tests/release/speed.ts",
+    "test:image": "node tests/release/image.ts",
     "check": "npm run typecheck && npm test && npm run build && npm run test:browser"
   },
   "dependencies": {

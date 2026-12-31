@@ -13,11 +13,11 @@ export async function readText(vault: Pick<Vault, "read">, path: string) {
 
 /** Applies an edit to the exact version the caller last read. A dry run stops before anything is written, and has no commit. */
 export async function editNote(vault: Vault, { path, expected, actor, dryRun = false }: { path: string; expected: string; actor: Actor; dryRun?: boolean },
-  edit: (original: Uint8Array) => Edited): Promise<Omit<EditResult, "commit"> & { commit: string | null }> {
+  edit: (original: Uint8Array) => Edited | Promise<Edited>): Promise<Omit<EditResult, "commit"> & { commit: string | null }> {
   const { bytes, revision } = await vault.read(path);
   if (revision !== expected)
     throw new VaultError("REVISION_CONFLICT", "The note changed since you read it. Read it again and reapply your edit.", { revision });
-  const { bytes: next, ...about } = edit(bytes);
+  const { bytes: next, ...about } = await edit(bytes);
   if (dryRun) return { ...about, changed: !Buffer.from(bytes).equals(next), previous: revision, revision, commit: null };
   return { ...about, previous: revision, ...await vault.save({ path, expected, bytes: next, actor }) };
 }

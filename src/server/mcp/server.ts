@@ -1,14 +1,17 @@
 import { toNodeHandler } from "@modelcontextprotocol/node";
 import { McpServer, createMcpHandler, type AuthInfo } from "@modelcontextprotocol/server";
 import type { FastifyInstance } from "fastify";
+import { readFileSync } from "node:fs";
 import { z } from "zod";
 import type { Accounts, Grant } from "../auth/accounts.ts";
-import { applyOperation, type Operation } from "../edits/operations.ts";
-import { findSection, outline } from "../edits/sections.ts";
+import { applyBounded, outlineBounded } from "../edits/bounded.ts";
+import type { Operation } from "../edits/operations.ts";
+import { findSection } from "../edits/sections.ts";
 import { VaultError, publicError } from "../errors.ts";
 import { editNote, readText } from "../notes.ts";
 import type { ReadableVault, Vaults } from "../vault/vaults.ts";
 
+const { version: VERSION } = JSON.parse(readFileSync(new URL("../../../package.json", import.meta.url), "utf8")) as { version: string };
 /** The most note text one call returns, in characters. */
 const MAX_TEXT = 40_000;
 const MAX_DIFF = 10_000;
@@ -53,7 +56,7 @@ export function registerMcp(app: FastifyInstance, accounts: Accounts, vaults: Va
 }
 
 function createTools(grant: Grant, vaults: Vaults, report: (error: unknown) => void) {
-  const server = new McpServer({ name: "branchmark", version: "0.0.0" }, { instructions: INSTRUCTIONS });
+  const server = new McpServer({ name: "branchmark", version: VERSION }, { instructions: INSTRUCTIONS });
   const actor = { kind: "mcp", name: grant.tokenName, userId: grant.userId } as const;
   const answer = async (work: () => Promise<object>) => {
     try {
@@ -91,7 +94,7 @@ function createTools(grant: Grant, vaults: Vaults, report: (error: unknown) => v
     annotations: { readOnlyHint: true },
   }, ({ path, ...range }) => answer(async () => {
     const { text, revision } = await readText(await reader(), path);
-    return { path, revision, ...slice(text, range) };
+    return { path, revision, ...await slice(text, range) };
   }));
 
   if (grant.access !== "edit") return server;
@@ -131,7 +134,7 @@ function createTools(grant: Grant, vaults: Vaults, report: (error: unknown) => v
     }
     const operation: Operation = parsed.data;
     const { changed, previous, revision, commit, diff, matches } = await editNote(await writer(), { path, expected: expected_revision, actor, dryRun: dry_run },
-      (original) => applyOperation(original, operation));
+      (original) => applyBounded(original, operation));
     return { path, changed, dry_run, previous_revision: previous, revision, ...(changed && commit && { commit_id: commit }),
       ...(matches !== undefined && { matches_replaced: matches }), diff: diff.slice(0, MAX_DIFF), ...(diff.length > MAX_DIFF && { diff_truncated: true }) };
   }));
@@ -164,7 +167,7 @@ async function listTree(vault: Pick<ReadableVault, "list">, { path, depth, limit
   return { entries, ...(more && { next_cursor: entries.at(-1)!.path }) };
 }
 
-function slice(text: string, { section, start_line, end_line }: { section?: string[] | undefined; start_line?: number | undefined; end_line?: number | undefined }) {
+async function slice(text: string, { section, start_line, end_line }: { section?: string[] | undefined; start_line?: number | undefined; end_line?: number | undefined }) {
   if (section && (start_line ?? end_line) !== undefined) throw new VaultError("INVALID_INPUT", "Use either section or lines, not both.");
   const starts = [0];
   for (const m of text.matchAll(/\r\n|\r|\n/g)) if (m.index + m[0].length < text.length) starts.push(m.index + m[0].length);
@@ -172,7 +175,7 @@ function slice(text: string, { section, start_line, end_line }: { section?: stri
   let first = start_line ?? 1;
   let last = Math.min(end_line ?? total, total);
   if (section) {
-    const { start, end } = findSection(outline(text).sections, section);
+    const { start, end } = findSection((await outlineBounded(text)).sections, section);
     first = starts.indexOf(start) + 1;
     last = starts.findLastIndex((s) => s < end) + 1;
   } else if (first > Math.max(total, 1) || (end_line !== undefined && end_line < first)) throw new VaultError("INVALID_INPUT", `The note has ${total} lines.`);
@@ -184,5 +187,8 @@ function slice(text: string, { section, start_line, end_line }: { section?: stri
   const truncated = cut || end < wanted;
   return { content: text.slice(from, cut ? from + MAX_TEXT : end), start_line: first, end_line: last, total_lines: total, truncated,
     ...(cut && { line_truncated: true }), ...(end < wanted && { next_line: last + 1 }),
-    ...(truncated && { headings: outline(text).sections.slice(0, 200).map((s) => s.path) }) };
+    ...(truncated && { headings: await headings(text) }) };
 }
+
+/** Helps a client find its way, so a note whose headings cannot be worked out is still returned. */
+const headings = async (text: string) => outlineBounded(text).then(({ sections }) => sections.slice(0, 200).map((s) => s.path), (error) => { if (error instanceof VaultError) return []; throw error; });

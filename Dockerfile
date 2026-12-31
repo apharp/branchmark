@@ -14,7 +14,8 @@ RUN npm ci --omit=dev --ignore-scripts
 
 FROM node:26.15.1-trixie-slim
 RUN apt-get update && apt-get install -y --no-install-recommends git && rm -rf /var/lib/apt/lists/* \
-  && mkdir /vault /state /notes && chown node:node /vault /state
+  && rm -rf /usr/local/lib/node_modules /usr/local/bin/npm /usr/local/bin/npx /opt/yarn-* /usr/local/bin/yarn* \
+  && mkdir /vault /state /notes /backup && chown node:node /vault /state /backup
 WORKDIR /app
 COPY --from=packages /app/node_modules ./node_modules
 # Files may be private to their owner on the host, but any user can run the container.
