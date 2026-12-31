@@ -119,7 +119,7 @@ Interface mock-up: https://claude.ai/artifact/NgLF3NMiLR2pnqGkdcLp1E
 
 | Question | Result |
 | --- | --- |
-| Do links lead where Obsidian's do? | Yes, for about 50 kinds of link from 6 folders in Obsidian 1.16.2, apart from ties between paths of the same length. |
+| Do links lead where Obsidian's do? | Yes. For 65 links from 6 notes, the answers were the same as in Obsidian 1.16.2. The one exception is chosen: Branchmark also accepts the two ways computers store an accented letter. |
 | Can a move lose or half-change notes? | Not in tests that killed the server at 10 points while links were updated, or that changed a note at that moment. |
 | Is it fast enough with 10,000 linked notes? | Yes. The first look at links took 1.1 s, backlinks 5 ms, or 160 ms right after a change, and a rename that updates a link 0.3 s. |
 | Untested | Obsidian and Branchmark open on the same vault at the same time, Safari, Firefox and real phones. |

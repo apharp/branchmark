@@ -39,7 +39,7 @@ describe("where wiki links lead", () => {
     ["Src.md", "Dup", "F/Dup.md"], ["H/Src.md", "Dup", "H/Long/Dup.md"], ["F/Src.md", "nder", null], ["F/Src.md", "Under", "Fo/Under.md"],
     ["Src.md", "img.png", "att/img.png"], ["Src.md", "img", null], ["Src.md", "One/Deep", "Only/One/Deep.md"], ["Src.md", "v1.2", "v1.2.md"],
     ["Src.md", "e\u0301te\u0301", "Été.md"], ["Src.md", "A/", null], ["Src.md", "//A", null], ["Src.md", "F/../A", null], ["Src.md", "Sp%20ace", null],
-    ["Src.md", "Empty", null], ["F/Src.md", "", "F/Src.md"],
+    ["Src.md", "Empty", null], ["Src.md", "./G/A", "F/G/A.md"], ["F/Src.md", "./F/A", null], ["Src.md", "o/Under", "Fo/Under.md"], ["F/Src.md", "", "F/Src.md"],
   ])("from %s, [[%s]] leads to %s", (from, target, expected) => { expect(names.wiki(target, from)).toBe(expected); });
 
   it("writes the shortest link that leads back to the file", () => {

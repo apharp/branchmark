@@ -47,16 +47,16 @@ export class Names {
     if (!target) return from;
     let wanted = fold(target);
     const own = fold(parentOf(from));
-    const exact = /^(\/|\.\.?\/)/.test(wanted);
+    const exact = /^(\/|\.\.?\/)/.test(wanted) && (own !== "" || !wanted.startsWith("./")); // at the top, "./" means nothing
     if (wanted.startsWith("/")) wanted = wanted.slice(1);
-    else if (exact) wanted = posix.normalize(`/${own}${wanted}`).slice(1); // never leads above the top
+    else if (/^\.\.?\//.test(wanted)) wanted = posix.normalize(`/${own}${wanted}`).slice(1); // never leads above the top
     for (const key of [wanted, `${wanted}.md`]) {
       const same = this.#byName.get(baseOf(key));
       if (!same || !baseOf(key)) continue;
       const whole = same.filter((f) => f.folded === key);
       if (whole.length) return (whole.find((f) => f.path === target || f.path === `${target}.md`) ?? whole[0]!).path;
       if (exact) continue;
-      const ending = same.filter((f) => f.folded.endsWith(`/${key}`));
+      const ending = same.filter((f) => f.folded.endsWith(key)); // "o/Note" finds "Foo/Note" in Obsidian too;
       const found = ending.find((f) => own && f.folded.startsWith(own)) ?? ending[0];
       if (found) return found.path;
     }
