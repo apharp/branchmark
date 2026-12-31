@@ -50,7 +50,7 @@ Interface mock-up: https://claude.ai/artifact/NgLF3NMiLR2pnqGkdcLp1E
 | 38 | AI apps can create folders, move and delete only with a token that allows it, chosen apart from editing. Existing tokens do not get this. Deleting goes to the trash. A folder needs a dry run first, and one with more than 200 files is left to a person. *Proposed.* | A mistaken move or delete touches more than one note. Nobody agreed to it when the older tokens were made. |
 | 39 | Branchmark itself runs the sign-in for AI apps (OAuth 2.1 with PKCE). A person signs in as usual, also through Pocket ID, and picks one vault, what the app may do and when it ends. API tokens stay. *Proposed.* | A provider does not know the vaults, so Branchmark has to ask anyway. No other service is needed. |
 | 40 | An app is known by an https address that describes it (Client ID Metadata Document). Its answers may only go to that same site or to the person's own device. Apps cannot register themselves. *Proposed.* | The page can then name a site that really gets the access. Registration is open to anyone and is deprecated in MCP. Claude and ChatGPT do not need it. |
-| 41 | Access tokens last an hour. A refresh token works once, and one that comes back more than a minute later ends the connection. *Proposed.* | A stolen token is of little use, and theft shows. |
+| 41 | Access tokens last an hour. A refresh token works once, and one that comes back more than a minute later ends the connection. So does going on with both answers when one was swapped twice within that minute. *Proposed.* | A stolen token is of little use, and theft shows. |
 
 ## How backup works
 
