@@ -252,7 +252,9 @@ else if (part) await PARTS[part]!();
 else {
   await command("the image builds", ["docker", "build", "-t", IMAGE, "."]);
   await command("the test image builds", ["docker", "build", "-t", TESTS, "--build-arg", `IMAGE=${IMAGE}`, "-f", "tests/release/Dockerfile", "."]);
-  const results = await Promise.allSettled(["compose", "disk", "browser", "suite", "root"].map((name) => PARTS[name]!()));
+  const results = await Promise.allSettled(["compose", "disk", "suite", "root"].map((name) => PARTS[name]!()));
+  // Afterwards: on Linux, Chrome drops what it is loading when another test adds or removes a Docker network (ERR_NETWORK_CHANGED).
+  results.push(...await Promise.allSettled([PARTS.browser!()]));
   for (const r of results) if (r.status === "rejected") { console.error(r.reason); process.exitCode = 1; }
   await speed(); // alone, so nothing else slows it down
 }
