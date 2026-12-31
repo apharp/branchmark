@@ -12,6 +12,7 @@ import { RecentPage } from "./recent.tsx";
 import { Settings } from "./settings.tsx";
 import { ancestors, fileUrl, folderUrl, isInside, join, nameOf, navigate, noteUrl, parentOf, settingsUrl, tagUrl, title, type Route } from "./paths.ts";
 import { Search } from "./search.tsx";
+import { Side } from "./side.tsx";
 import { NoteSession, draftKeys, draftPaths, moveDrafts, watchDrafts } from "./session.ts";
 import { TagsPage } from "./tags.tsx";
 import { Tree, type Item } from "./tree.tsx";
@@ -308,7 +309,7 @@ export function Workspace({ site, vault, route: anyRoute, notice, noticed }: { s
         </>}
       </header>
       <div className="middle">
-        {!phone && side === "shown" && <div className="side">{files}</div>}
+        {!phone && side === "shown" && <Side>{files}</Side>}
         <main>
           {!phone && <div className="where">
             {side === "hidden" && <IconButton icon="side" label="Show files" onClick={() => setSide("shown")} />}

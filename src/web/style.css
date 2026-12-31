@@ -76,7 +76,9 @@ kbd { font: 13px var(--sans); }
 .up span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .middle { flex: 1; min-height: 0; display: flex; }
 main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
-.side { width: clamp(220px, 22vw, 300px); flex: none; display: flex; flex-direction: column; background: var(--pan); border-right: 1px solid var(--line); }
+.side { position: relative; width: clamp(220px, 22vw, 300px); flex: none; display: flex; flex-direction: column; background: var(--pan); border-right: 1px solid var(--line); }
+.edge { position: absolute; top: 0; bottom: 0; right: -7px; width: 8px; z-index: 2; cursor: col-resize; touch-action: none; user-select: none; }
+.edge:is(:hover, :active, :focus-visible) { background: linear-gradient(to right, var(--acc) 2px, transparent 2px); outline: 0; }
 .side-head { display: flex; align-items: center; gap: 2px; padding: 8px 8px 6px 18px; }
 .side-head a { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; font-weight: 600; color: var(--mut); text-decoration: none; }
 .side-head a:hover { text-decoration: underline; }
@@ -92,7 +94,10 @@ main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .name { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; text-align: left; }
 .row .name { padding: 0 4px; }
 .name span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.name svg { color: var(--mut); }
+.name .short { display: flex; min-width: 0; }
+.short span { white-space: pre; }
+.short span + span { flex: none; }
+.name svg { flex: none; color: var(--mut); }
 .dots { width: 30px; display: grid; place-items: center; color: var(--mut); opacity: 0; }
 .row:is(:hover, :focus, .here) .dots, .phone .dots { opacity: 1; }
 .guide { position: absolute; top: 0; bottom: -1px; width: 1px; background: var(--line); }
