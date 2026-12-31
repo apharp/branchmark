@@ -14,6 +14,7 @@ const SHAPES = {
   newFolder: <><path d="M3 6.5h6l2 2.5h10v10H3z" /><path d="M12 11.5v5M9.5 14h5" /></>,
   note: <><path d="M6 3h8l4 4v14H6z" /><path d="M14 3v4h4M9 12h6M9 16h4" /></>,
   newNote: <><path d="M6 3h8l4 4v14H6z" /><path d="M12 10v7M8.5 13.5h7" /></>,
+  today: <><path d="M4 5.5h16v14H4zM4 10h16M8 3v4M16 3v4" /><path d="M12 14.8h.01" strokeWidth="3" /></>,
   side: <><path d="M3.5 5h17v14h-17z" /><path d="M9.5 5v14" /></>,
   close: <path d="M6 6l12 12M18 6L6 18" />,
   dots: <path d="M5 12h.01M12 12h.01M19 12h.01" strokeWidth="3" />,

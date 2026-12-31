@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react";
+import { fillTemplate } from "../shared/dates.ts";
 import { api, messageOf, query, type Listing } from "./api.ts";
+import { templatesOf } from "./daily.ts";
 import { isInside, join, nameOf, parentOf, title } from "./paths.ts";
 import type { Item } from "./tree.tsx";
 import { Dialog, Field, Form, Icon, count } from "./ui.tsx";
@@ -35,15 +37,20 @@ const fileName = (name: string, kind: Item["kind"]) => (kind === "note" ? `${nam
 
 function Create({ vault, kind, folder, start = "", close, created }: Inner & { kind: Item["kind"]; folder: string; start?: string }) {
   const [name, setName] = useState(start);
+  const [templates, setTemplates] = useState<string[]>([]);
+  const [template, setTemplate] = useState("");
+  useEffect(() => { if (kind === "note") templatesOf(vault).then((t) => setTemplates(t.templates), () => {}); }, []); // without them, an empty document still works
   const wrong = problem(name);
   return (
     <Dialog title={kind === "note" ? "New document" : "New folder"} onClose={close}>
       <Form submit="Create" cancel={close} disabled={!name.trim() || !!wrong} action={async () => {
         const path = join(folder, fileName(name, kind));
-        await (kind === "note" ? api("POST", `/vaults/${vault}/notes`, { path, content: "" }) : api("POST", `/vaults/${vault}/folders`, { path }));
+        const from = template && (await api<{ content: string }>("GET", `/vaults/${vault}/notes${query({ path: template })}`)).content;
+        await (kind === "note" ? api("POST", `/vaults/${vault}/notes`, { path, content: fillTemplate(from, { title: title(path), now: new Date() }) }) : api("POST", `/vaults/${vault}/folders`, { path }));
         created({ path, kind });
       }}>
         <Field label="Name" value={name} onChange={(e) => setName(e.target.value)} autoFocus required hint={wrong || `It will be in ${parentName(folder)}.`} />
+        {templates.length > 0 && <label className="field"><span>Start from</span><select value={template} onChange={(e) => setTemplate(e.target.value)}><option value="">An empty document</option>{templates.map((t) => <option key={t} value={t}>{title(t)}</option>)}</select></label>}
       </Form>
     </Dialog>
   );

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { Site, Theme } from "./app.tsx";
 import { ApiError, api, messageOf, query, signedOut, vaultLabel, type Listing, type VaultEvent, type VaultInfo } from "./api.ts";
+import { openToday } from "./daily.ts";
 import { useDrag, type Drag } from "./drag.ts";
 import { isAttachment, isPicture } from "./files.ts";
 import { BrokenLinks, bookOf } from "./links.tsx";
@@ -227,6 +228,13 @@ export function Workspace({ site, vault, route: anyRoute, notice, noticed }: { s
       }
     } catch (error) { say(messageOf(error)); }
   };
+  const today = async () => {
+    try {
+      const { path, made } = await openToday(vault.id, canEdit);
+      if (made && latestMode.current === "read") setMode("live");
+      navigate(noteUrl(vault.id, path));
+    } catch (error) { say(messageOf(error)); }
+  };
   const signOut = async (deleteDrafts: boolean) => {
     if (deleteDrafts) for (const key of draftKeys(site.user.id)) localStorage.removeItem(key);
     await api("DELETE", "/session").catch(() => {});
@@ -267,6 +275,7 @@ export function Workspace({ site, vault, route: anyRoute, notice, noticed }: { s
     <>
       <div className="side-head">
         <Link href={folderUrl(vault.id, "")} title={`Top of ${vault.name}`}>{vault.name}</Link>
+        <IconButton icon="today" label="Today’s note" onClick={() => void today()} />
         {canEdit && <><IconButton icon="newNote" label="New document" onClick={newNote} /><IconButton icon="newFolder" label="New folder" onClick={newFolder} /></>}
         {phone ? <IconButton icon="close" label="Close files" onClick={() => setDrawer(false)} /> : <IconButton icon="side" label="Hide files" onClick={() => setSide("hidden")} />}
       </div>

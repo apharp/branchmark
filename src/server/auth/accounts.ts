@@ -2,6 +2,7 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { closeSync, mkdirSync, openSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import type { Layout } from "../../shared/dates.ts";
 import { VaultError } from "../errors.ts";
 import { hashPassword, verifyPassword } from "./passwords.ts";
 
@@ -66,6 +67,8 @@ const STEPS = [`
   CREATE TABLE facts (name TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT;
 `, `
   ALTER TABLE vaults ADD COLUMN outside INTEGER NOT NULL DEFAULT 1 CHECK (outside IN (0, 1));
+`, `
+  ALTER TABLE vaults ADD COLUMN layout TEXT;
 `];
 /** How long a browser stays signed in. */
 export const SESSION_MS = 30 * 24 * 60 * 60 * 1000;
@@ -284,6 +287,16 @@ export class Accounts {
   setOutside(ownerId: string, vaultId: string, outside: boolean) {
     this.ownedVault(ownerId, vaultId);
     this.#db.prepare("UPDATE vaults SET outside = ? WHERE id = ?").run(outside ? 1 : 0, vaultId);
+  }
+
+  /** Where a vault keeps templates and daily notes, or null when its owner has not chosen. */
+  layout(vaultId: string): Layout | null {
+    const row = this.#db.prepare("SELECT layout FROM vaults WHERE id = ?").get(vaultId) as { layout: string | null } | undefined;
+    return row?.layout ? JSON.parse(row.layout) as Layout : null;
+  }
+  setLayout(ownerId: string, vaultId: string, layout: Layout) {
+    this.ownedVault(ownerId, vaultId);
+    this.#db.prepare("UPDATE vaults SET layout = ? WHERE id = ?").run(JSON.stringify(layout), vaultId);
   }
 
   /** Hides a vault from everyone. Its folder, members and tokens stay as they are, so it can be put back. */

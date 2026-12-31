@@ -45,6 +45,7 @@ Interface mock-up: https://claude.ai/artifact/NgLF3NMiLR2pnqGkdcLp1E
 | 33 | Only a vault's owner can empty its trash. The dialog names files that are lost for good, and says what stays in Git. *Proposed.* | Files Git ignores exist only in the trash. |
 | 34 | Each vault has a setting for outside edits, on by default. Off, nothing is checked every few seconds, and any outside change waits for a person. On again, waiting changes are recorded by the usual rules. *Details proposed.* | Andy asked for the setting. Waiting is safer than ignoring: no change is ever overwritten unseen. |
 | 35 | Tags come from a note's text and its `tags` property, by Obsidian's rules. A note with `#project/house` also counts for `#project`. Capitals do not matter. Renaming a tag everywhere comes later. *Proposed.* | Listing changes nothing. Renaming would rewrite many notes at once. |
+| 36 | Templates and daily notes use the folders and names from Obsidian's own settings in the vault, until its owner chooses others in Branchmark. Without either, the folders are `Templates` and `Daily`, and names are `YYYY-MM-DD`. "Today" is the day on the person's own device. *Proposed.* | Both programs then open the same daily note. The server's clock may be in another time zone. |
 
 ## How backup works
 

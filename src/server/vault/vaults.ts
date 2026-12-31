@@ -2,10 +2,12 @@ import { randomUUID } from "node:crypto";
 import { access, constants, lstat, mkdir, readdir, rm, statfs } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
 import { cleanName, type Access, type Accounts, type Grant, type VaultInfo } from "../auth/accounts.ts";
+import type { Layout } from "../../shared/dates.ts";
 import { VaultError } from "../errors.ts";
 import { Git } from "../git/git.ts";
 import { SearchIndex, type SearchRequest } from "../search/index.ts";
 import { copyInto, overlaps, preview, refused, type Preview } from "./adopt.ts";
+import { DEFAULTS, checkLayout, obsidianLayout } from "./layout.ts";
 import { isHidden, isNote, locate } from "./paths.ts";
 import { Remotes, type RemoteOptions, type RemoteStatus } from "./remote.ts";
 import { Vault, type Actor } from "./vault.ts";
@@ -24,6 +26,8 @@ const PROGRAM = resolve(import.meta.dirname, "../../..");
 
 /** How often to see whether a vault's history needs packing. */
 const PACK_MS = 60 * 60 * 1000;
+
+const MOST_TEMPLATES = 200;
 
 /** What an administrator may know about a vault. The names of other people's vaults are left out. */
 export interface VaultHealth { id: string; name: string | null; ownerName: string; problem: string | null; /** Outside changes that need a person. */ held: number; remote: { pushedAt: string | null; error: string | null; current: boolean } | null }
@@ -182,6 +186,26 @@ export class Vaults {
     this.#accounts.setOutside(ownerId, vaultId, outside);
     const opened = await this.#open.get(vaultId)?.catch(() => null);
     if (opened) opened.vault.recordsOutside = outside;
+  }
+
+  /** Where templates and daily notes are: as the owner chose, or as Obsidian has it in this vault. Also lists the templates. */
+  async layout(caller: Caller, vaultId: string): Promise<{ layout: Layout; templates: string[] }> {
+    await this.open(caller, vaultId, "read");
+    const { vault } = await this.#open.get(vaultId)!;
+    const layout = this.#accounts.layout(vaultId) ?? await obsidianLayout(vault.root) ?? DEFAULTS;
+    const templates: string[] = [];
+    const visit = async (folder: string) => {
+      const found = await vault.list(folder).catch((error) => { if (error instanceof VaultError) return null; throw error; }); // there may be none yet
+      for (const name of found?.notes ?? []) if (templates.length < MOST_TEMPLATES) templates.push(`${folder}/${name}`);
+      for (const name of found?.folders ?? []) if (templates.length < MOST_TEMPLATES) await visit(`${folder}/${name}`);
+    };
+    if (layout.templates) await visit(layout.templates); // the whole vault would not be a useful list
+    return { layout, templates };
+  }
+  setLayout(ownerId: string, vaultId: string, layout: Layout): Layout {
+    const clean = checkLayout(layout);
+    this.#accounts.setLayout(ownerId, vaultId, clean);
+    return clean;
   }
 
   /** Takes a vault out of the app. Its folder and everything Branchmark keeps about it stay on the disk. */

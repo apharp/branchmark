@@ -71,9 +71,10 @@ export function registerVaultRoutes(api: FastifyInstance, accounts: Accounts, va
   // What only a vault's owner may do. Accounts checks that each time.
   api.register(async (vault) => {
     vault.patch("/", async (request) => {
-      const { name, outside } = input(z.strictObject({ name: z.string().max(400).optional(), outside: z.boolean().optional() }), request.body);
+      const { name, outside, layout } = input(z.strictObject({ name: z.string().max(400).optional(), outside: z.boolean().optional(),
+        layout: z.strictObject({ templates: path, daily: path, dailyName: z.string().max(200), dailyTemplate: path.nullable() }).optional() }), request.body);
       if (outside !== undefined) await vaults.setOutside(me(request), vaultId(request), outside);
-      return { ...(name !== undefined && { name: accounts.renameVault(me(request), vaultId(request), name) }), ...(outside !== undefined && { outside }) };
+      return { ...(name !== undefined && { name: accounts.renameVault(me(request), vaultId(request), name) }), ...(outside !== undefined && { outside }), ...(layout && { layout: vaults.setLayout(me(request), vaultId(request), layout) }) };
     });
     vault.delete("/", async (request, reply) => { await vaults.remove(me(request), vaultId(request)); return reply.code(204).send(); });
     vault.get("/members", async (request) => ({ members: accounts.members(me(request), vaultId(request)) }));
@@ -156,6 +157,8 @@ export function registerVaultRoutes(api: FastifyInstance, accounts: Accounts, va
     });
     vault.get("/links/back", async (request) => (await reader(request)).links.backlinks(input(z.strictObject({ path }), request.query).path));
     vault.get("/links/broken", async (request) => (await reader(request)).links.broken());
+
+    vault.get("/templates", async (request) => vaults.layout(caller(request), vaultId(request)));
 
     vault.get("/tags", async (request) => (await reader(request)).links.tags());
     vault.get("/tags/notes", async (request) => ({ notes: await (await reader(request)).links.tagged(input(z.strictObject({ tag: z.string().max(1000) }), request.query).tag) }));

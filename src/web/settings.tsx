@@ -1,6 +1,8 @@
 import { useEffect, useState, type ReactNode } from "react";
 import type { Site } from "./app.tsx";
+import { dailyPath, type Layout } from "../shared/dates.ts";
 import { api, messageOf, vaultLabel, type Saving, type User, type VaultInfo } from "./api.ts";
+import type { Templates } from "./daily.ts";
 import { Page } from "./pages.tsx";
 import { folderUrl, navigate, noteUrl, settingsUrl, title } from "./paths.ts";
 import { draftPaths } from "./session.ts";
@@ -117,6 +119,7 @@ function OneVault({ site, vault, say }: Props) {
         <label className="check"><input type="checkbox" checked={vault.outside} onChange={(e) => { setError(""); void api("PATCH", `/vaults/${vault.id}`, { outside: e.target.checked }).then(() => back("Changed."), (x) => setError(messageOf(x))); }} />Allow outside edits</label>
         <p className="muted small">Branchmark looks for changes made by Obsidian, sync tools and other programs every few seconds, and records them. Turn it off if only Branchmark changes these notes, which saves that work. A change made anyway is never overwritten: it waits until you accept it.</p>
       </Group>
+      <NoteLayout key={`layout:${vault.id}`} vault={vault} say={say} />
       <People site={site} vault={vault} say={say} />
       <GitCopy key={vault.id} vault={vault} say={say} />
       <Group title="Remove this vault" intro="It disappears from Branchmark for everyone. No file is deleted, and you can put it back under Vaults.">
@@ -125,6 +128,30 @@ function OneVault({ site, vault, say }: Props) {
       {ending && <Dialog title={`Remove “${vault.name}”?`} onClose={() => setEnding(false)}><Form submit="Remove" danger cancel={() => setEnding(false)} action={async () => { await api("DELETE", `/vaults/${vault.id}`); await back(`${vault.name} was removed. You can put it back in Settings.`); }}>
         <p>Its notes and history stay on the server. Until you put it back, nobody can open it, its API tokens stop working, and nothing is copied to its Git repository.</p></Form></Dialog>}
     </>
+  );
+}
+
+/** Where templates and daily notes are kept. */
+function NoteLayout({ vault, say }: Omit<Props, "site">) {
+  const [found, , failed, set] = useLoaded<Templates>(`/vaults/${vault.id}/templates`);
+  const [edited, setEdited] = useState<Layout | null>(null);
+  const layout = edited ?? found?.layout;
+  if (!found || !layout) return failed ? <Problem text={failed} /> : null;
+  const change = (part: Partial<Layout>) => setEdited({ ...layout, ...part });
+  const today = dailyPath({ ...layout, daily: layout.daily.trim().replace(/^\/+|\/+$/g, "") }, new Date());
+  const templates = [...new Set([...found.templates, ...(layout.dailyTemplate ? [layout.dailyTemplate] : [])])];
+  return (
+    <Group title="Templates and daily notes" intro={<>A new document can start from any note in the templates folder. <code>{"{{title}}"}</code>, <code>{"{{date}}"}</code> and <code>{"{{time}}"}</code> in a template are filled in.</>}>
+      <Form submit="Save" disabled={!edited || !today} action={async () => {
+        await api("PATCH", `/vaults/${vault.id}`, { layout });
+        set(await api<Templates>("GET", `/vaults/${vault.id}/templates`)); setEdited(null); say("Saved.");
+      }}>
+        <Field label="Templates folder" value={layout.templates} onChange={(e) => change({ templates: e.target.value })} autoComplete="off" spellCheck={false} />
+        <Field label="Daily notes folder" value={layout.daily} onChange={(e) => change({ daily: e.target.value })} autoComplete="off" spellCheck={false} hint="Leave it empty for the top of the vault." />
+        <Field label="Name of a daily note" value={layout.dailyName} onChange={(e) => change({ dailyName: e.target.value })} autoComplete="off" spellCheck={false} required hint={today ? `Today’s would be ${today.replace(/\.md$/, "")}. The letters mean the same as in Obsidian.` : "Use letters such as YYYY, MM and DD, and put other words in [brackets]."} />
+        <label className="field"><span>Daily notes start from</span><select value={layout.dailyTemplate ?? ""} onChange={(e) => change({ dailyTemplate: e.target.value || null })}><option value="">An empty document</option>{templates.map((t) => <option key={t} value={t}>{title(t)}</option>)}</select></label>
+      </Form>
+    </Group>
   );
 }
 
