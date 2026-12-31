@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { MANY } from "../../src/server/vault/outside.ts";
 import { Vault } from "../../src/server/vault/vault.ts";
+import { Vaults } from "../../src/server/vault/vaults.ts";
 import { bytes, makeSite, makeVault } from "../helpers/vault.ts";
 
 const actor = { kind: "web", name: "andy", userId: "u1" } as const;
@@ -189,4 +190,38 @@ it("watches every open vault, and one broken vault does not stop the others", as
   } finally { stop(); clock.mockRestore(); }
   expect(new Set(failed)).toEqual(new Set([bad.id]));
   accounts.close();
+});
+
+describe("a vault that does not look for outside edits", () => {
+  it("records nothing by itself, never overwrites, and records again once turned on", async () => {
+    const { accounts, vaults, root } = makeSite();
+    const { id: userId } = await accounts.createUser("andy", "correct horse battery");
+    const { id, folder } = await vaults.create(userId, "Quiet");
+    const vault = await vaults.open({ userId }, id, "edit");
+    const first = await vault.save({ path: "a.md", expected: null, bytes: bytes("one\n"), actor });
+    await vaults.setOutside(userId, id, false);
+    expect(accounts.vaultFor(userId, id).outside).toBe(false);
+    writeFileSync(join(root, folder, "a.md"), "outside\n");
+    for (const at of [0, 60_000]) expect(await vault.recordOutside(at)).toEqual({ commit: null, recorded: [], held: [] });
+    // Neither the old nor the new revision gets past a change that nobody has accepted.
+    const now = await vault.read("a.md");
+    await expect(vault.save({ path: "a.md", expected: first.revision, bytes: bytes("mine\n"), actor })).rejects.toMatchObject(code("REVISION_CONFLICT"));
+    await expect(vault.save({ path: "a.md", expected: now.revision, bytes: bytes("mine\n"), actor })).rejects.toMatchObject({ code: "REPO_DIRTY", message: expect.stringContaining("accept it in the web app") });
+    const { waiting, held } = await vault.listOutside();
+    expect([waiting, held.map((h) => [h.path, h.reason])]).toEqual([[], [["a.md", "off"]]]);
+    await vault.acceptOutside({ changes: held, actor });
+    await vault.save({ path: "a.md", expected: now.revision, bytes: bytes("mine\n"), actor });
+
+    // The choice outlives a restart, and what changed meanwhile is recorded after turning it on.
+    writeFileSync(join(root, folder, "b.md"), "new\n");
+    await vaults.close();
+    const again = new Vaults(accounts, root, join(root, "../state"));
+    const reopened = await again.open({ userId }, id, "edit");
+    await reopened.recordOutside(0);
+    expect((await reopened.recordOutside(60_000)).commit).toBeNull();
+    await again.setOutside(userId, id, true);
+    await reopened.recordOutside(0);
+    expect((await reopened.recordOutside(60_000)).recorded.map((c) => c.path)).toEqual(["b.md"]);
+    await again.close(); accounts.close();
+  });
 });

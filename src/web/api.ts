@@ -1,7 +1,7 @@
 /** When notes save: after a pause in typing, or only when told to. */
 export type Saving = "auto" | "manual";
 export interface User { id: string; username: string; admin: boolean; saving: Saving; /** Whether they can sign in through the provider. */ linked: boolean }
-export interface VaultInfo { id: string; name: string; access: "read" | "edit"; /** Whether it is this person's own. */ owner: boolean; ownerName: string }
+export interface VaultInfo { id: string; name: string; access: "read" | "edit"; /** Whether it is this person's own. */ owner: boolean; ownerName: string; /** Whether edits by other programs are recorded. */ outside: boolean }
 /** A vault's name, with its owner when it is someone else's. */
 export const vaultLabel = (vault: VaultInfo) => (vault.owner ? vault.name : `${vault.name} (${vault.ownerName})`);
 export interface Listing { folders: string[]; notes: string[]; /** Pictures and other attachments. */ files: string[] }

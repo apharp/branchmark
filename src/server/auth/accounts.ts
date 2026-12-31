@@ -16,7 +16,7 @@ export interface User {
   /** Whether an outside account, such as one in Pocket ID, can sign in as this user. */
   linked: boolean;
 }
-export interface VaultInfo { id: string; name: string; folder: string; ownerId: string; ownerName: string; access: Access }
+export interface VaultInfo { id: string; name: string; folder: string; ownerId: string; ownerName: string; access: Access; /** Whether edits by other programs are looked for and recorded. */ outside: boolean }
 export interface Member { id: string; username: string; access: Access; owner: boolean }
 /** Times are ISO dates. A token without an end works until it is revoked. */
 export interface TokenInfo { id: string; name: string; vaultId: string; access: Access; expires: string | null; lastUsed: string | null }
@@ -64,6 +64,8 @@ const STEPS = [`
     pushed TEXT, pushed_at INTEGER, error TEXT, failed_at INTEGER
   ) STRICT;
   CREATE TABLE facts (name TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT;
+`, `
+  ALTER TABLE vaults ADD COLUMN outside INTEGER NOT NULL DEFAULT 1 CHECK (outside IN (0, 1));
 `];
 /** How long a browser stays signed in. */
 export const SESSION_MS = 30 * 24 * 60 * 60 * 1000;
@@ -231,9 +233,9 @@ export class Accounts {
   }
 
   /** For server upkeep only. Requests use vaultsFor(). Removed vaults still have their folder on the disk. */
-  allVaults(): { id: string; name: string; folder: string; ownerName: string; removed: boolean }[] {
-    return (this.#db.prepare("SELECT v.id, v.name, v.folder, u.username AS ownerName, v.removed FROM vaults v JOIN users u ON u.id = v.owner_id ORDER BY v.id").all() as { id: string; name: string; folder: string; ownerName: string; removed: number | null }[])
-      .map((v) => ({ ...v, removed: v.removed !== null }));
+  allVaults(): { id: string; name: string; folder: string; ownerName: string; removed: boolean; outside: boolean }[] {
+    return (this.#db.prepare("SELECT v.id, v.name, v.folder, u.username AS ownerName, v.removed, v.outside FROM vaults v JOIN users u ON u.id = v.owner_id ORDER BY v.id").all() as { id: string; name: string; folder: string; ownerName: string; removed: number | null; outside: number }[])
+      .map((v) => ({ ...v, removed: v.removed !== null, outside: v.outside === 1 }));
   }
 
   /** Says where a vault is after it was restored from a backup. */
@@ -251,10 +253,10 @@ export class Accounts {
 
   /** The vaults an active user can open. Every access check goes through this query. */
   vaultsFor(userId: string): VaultInfo[] {
-    return this.#db.prepare(`
-      SELECT v.id, v.name, v.folder, v.owner_id AS ownerId, o.username AS ownerName, m.access FROM members m
+    return (this.#db.prepare(`
+      SELECT v.id, v.name, v.folder, v.owner_id AS ownerId, o.username AS ownerName, m.access, v.outside FROM members m
       JOIN vaults v ON v.id = m.vault_id JOIN users u ON u.id = m.user_id JOIN users o ON o.id = v.owner_id
-      WHERE m.user_id = ? AND u.disabled = 0 AND v.removed IS NULL ORDER BY v.name, v.id`).all(userId) as unknown as VaultInfo[];
+      WHERE m.user_id = ? AND u.disabled = 0 AND v.removed IS NULL ORDER BY v.name, v.id`).all(userId) as unknown as (Omit<VaultInfo, "outside"> & { outside: number })[]).map((v) => ({ ...v, outside: v.outside === 1 }));
   }
 
   vaultFor(userId: string, vaultId: string): VaultInfo {
@@ -276,6 +278,12 @@ export class Accounts {
     const clean = cleanName(name);
     this.#db.prepare("UPDATE vaults SET name = ? WHERE id = ?").run(clean, vaultId);
     return clean;
+  }
+
+  /** Says whether edits by other programs are looked for. Go through Vaults, which tells the open vault. */
+  setOutside(ownerId: string, vaultId: string, outside: boolean) {
+    this.ownedVault(ownerId, vaultId);
+    this.#db.prepare("UPDATE vaults SET outside = ? WHERE id = ?").run(outside ? 1 : 0, vaultId);
   }
 
   /** Hides a vault from everyone. Its folder, members and tokens stay as they are, so it can be put back. */

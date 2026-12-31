@@ -177,6 +177,13 @@ export class Vaults {
     for (const opened of this.#open.values()) await opened.then(async ({ vault, index }) => { await vault.idle(); await index.close(); }, () => {});
   }
 
+  /** Turned on again, what changed meanwhile is recorded like any other outside change. */
+  async setOutside(ownerId: string, vaultId: string, outside: boolean) {
+    this.#accounts.setOutside(ownerId, vaultId, outside);
+    const opened = await this.#open.get(vaultId)?.catch(() => null);
+    if (opened) opened.vault.recordsOutside = outside;
+  }
+
   /** Takes a vault out of the app. Its folder and everything Branchmark keeps about it stay on the disk. */
   async remove(ownerId: string, vaultId: string) {
     this.#accounts.removeVault(ownerId, vaultId);
@@ -298,6 +305,7 @@ export class Vaults {
       const state = join(this.#state, "vaults", id);
       // A folder opened in place is stored as a full path, which resolve() keeps.
       opened = Vault.open(resolve(this.#root, folder), state).then((vault) => {
+        vault.recordsOutside = this.#accounts.allVaults().find((v) => v.id === id)?.outside ?? true;
         const index = new SearchIndex(vault.root, state);
         vault.subscribe((event) => index.note(event));
         index.refresh().catch(() => {}); // a head start; a search retries and reports any problem

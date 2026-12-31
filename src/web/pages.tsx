@@ -59,9 +59,10 @@ function Emptying({ vault, items, all, close, done }: { vault: string; items: Tr
 }
 
 interface OutsideChange { change: "added" | "edited" | "deleted" | "renamed"; path: string; from: string | null; blob: string | null }
-export interface Held extends OutsideChange { reason: "deleted" | "many" | "hidden" | "unsupported" }
-const WHY = { deleted: "Files that disappeared", many: "Many changes at once", hidden: "Hidden files", unsupported: "Files replaced by links" };
+export interface Held extends OutsideChange { reason: "off" | "deleted" | "many" | "hidden" | "unsupported" }
+const WHY = { off: "Edited or added", deleted: "Files that disappeared", many: "Many changes at once", hidden: "Hidden files", unsupported: "Files replaced by links" };
 const EXPLAIN = {
+  off: "This vault does not record edits by other programs by itself. Accept these to record them. Until then, they cannot be changed in Branchmark.",
   deleted: "Another program deleted or moved these. Accept to record that, or put them back.",
   many: "More than 20 changed at the same time, which can mean a sync problem. Accept them if you expected this.",
   hidden: "These are tracked by Git but not shown in Branchmark.",
@@ -79,7 +80,7 @@ export function Outside({ vault, held, reload, say }: { vault: VaultInfo; held: 
   const accept = (list: Held[]) => run(() => api("POST", `/vaults/${vault.id}/outside/accept`, { changes: list.map(({ change, path, from, blob }) => ({ change, path, from, blob })) }), "Recorded in the history.");
   const undo = (list: Held[]) => run(async () => { for (const { path } of list) await api("POST", `/vaults/${vault.id}/outside/undo`, { path }); }, "Put back.");
   return (
-    <Page title="Changes made outside Branchmark" intro="Ordinary edits by other programs are recorded on their own. These wait for you.">
+    <Page title="Changes made outside Branchmark" intro={vault.outside ? "Ordinary edits by other programs are recorded on their own. These wait for you." : "Branchmark only looks for them when you open this vault or change something in it."}>
       {error && <p className="error" role="alert">{error}</p>}
       {!held.length && <div className="empty"><strong>Nothing is waiting</strong><span>Everything on disk is recorded in the history.</span></div>}
       {(Object.keys(WHY) as Held["reason"][]).map((reason) => {

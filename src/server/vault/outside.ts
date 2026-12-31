@@ -15,7 +15,7 @@ export interface OutsideChange {
 }
 export interface HeldChange extends OutsideChange {
   /** Why it needs a person. An "unsupported" change, such as a file replaced by a link, cannot be accepted. */
-  reason: "deleted" | "many" | "hidden" | "unsupported";
+  reason: "deleted" | "many" | "hidden" | "unsupported" | /** The vault does not record outside edits by itself. */ "off";
 }
 
 /** How long a file must stay the same, so half-written files are left alone. */

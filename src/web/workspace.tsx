@@ -119,6 +119,12 @@ export function Workspace({ site, vault, route: anyRoute, notice, noticed }: { s
   }, [route.page, path]);
   useEffect(() => () => { const old = now.current.session; now.current.session = null; if (old) closeSession(old); }, []);
 
+  // A save that waits for another program's change needs the notice about it, which nothing else may have asked for.
+  useEffect(() => {
+    let was = "";
+    return session?.subscribe(() => { if (session.status === "waiting" && was !== "waiting") loadHeld(); was = session.status; });
+  }, [session, loadHeld]);
+
   // Show where we are in the tree.
   useEffect(() => {
     setMissing(false); setDrawer(false);
@@ -293,7 +299,7 @@ export function Workspace({ site, vault, route: anyRoute, notice, noticed }: { s
             </nav>
           </div>}
           {held.length > 0 && route.page !== "outside" && <div className="banner"><span>{count(held.length, "change")} made outside Branchmark {held.length === 1 ? "needs" : "need"} your decision.</span><Link href={`/outside/${vault.id}`}>Review</Link></div>}
-          {route.page === "note" && session && session.path === route.path && <NotePage key={session.path} vault={vault.id} userId={site.user.id} session={session} canEdit={canEdit} phone={phone} tick={tick} mode={mode} setMode={setMode} onMissing={makeMissing} say={say} saving={site.user.saving}
+          {route.page === "note" && session && session.path === route.path && <NotePage key={session.path} vault={vault.id} userId={site.user.id} session={session} canEdit={canEdit} phone={phone} tick={tick} mode={mode} setMode={setMode} onMissing={makeMissing} say={say} saving={site.user.saving} outside={vault.outside}
             onMenu={(from) => itemMenu({ path: session.path, kind: "note" }, from)} />}
           {route.page === "folder" && <FolderPage key={route.path} vault={vault} path={route.path} listing={listings.get(route.path)} missing={missing} canEdit={canEdit} newNote={newNote} newFolder={newFolder} onMenu={itemMenu} drag={drag} />}
           {route.page === "recent" && <RecentPage key={vault.id} vault={vault} userId={site.user.id} canEdit={canEdit} tick={tick} say={say} />}

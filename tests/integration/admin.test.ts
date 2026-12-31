@@ -98,14 +98,14 @@ describe("sharing", () => {
     expect(code(await sam.call("POST", `${at}/members`, { username: "sam", access: "edit" }))).toEqual([404, "NOT_FOUND"]);
 
     expect((await andy.call("POST", `${at}/members`, { username: "Sam", access: "read" })).body.members).toMatchObject([{ username: "andy", owner: true }, { username: "sam", access: "read", owner: false }]);
-    expect((await sam.call("GET", "/vaults")).body.vaults).toEqual([{ id, name: "Shared", access: "read", owner: false, ownerName: "andy" }]);
+    expect((await sam.call("GET", "/vaults")).body.vaults).toEqual([{ id, name: "Shared", access: "read", owner: false, ownerName: "andy", outside: true }]);
     expect((await sam.call("GET", `${at}/notes?path=a.md`)).body.content).toBe("hello\n");
     expect(code(await sam.call("POST", `${at}/notes`, { path: "b.md" }))).toEqual([403, "PERMISSION_DENIED"]);
     await andy.call("POST", `${at}/members`, { username: "sam", access: "edit" });
     expect((await sam.call("POST", `${at}/notes`, { path: "b.md" })).status).toBe(201);
 
     // Editing is not owning.
-    for (const [method, url, body] of [["PATCH", at, { name: "Mine" }], ["DELETE", at], ["GET", `${at}/members`], ["POST", `${at}/members`, { username: "kim", access: "read" }], ["GET", `${at}/remote`], ["POST", `${at}/remote/key`],
+    for (const [method, url, body] of [["PATCH", at, { name: "Mine" }], ["PATCH", at, { outside: false }], ["DELETE", at], ["GET", `${at}/members`], ["POST", `${at}/members`, { username: "kim", access: "read" }], ["GET", `${at}/remote`], ["POST", `${at}/remote/key`],
       ["POST", `${at}/remote`, { url: "git@example.com:a/b.git" }], ["DELETE", `${at}/remote`]] as const) expect(code(await sam.call(method, url, body)), `${method} ${url}`).toEqual([403, "PERMISSION_DENIED"]);
     const andyId = (await andy.call("GET", "/session")).body.user.id;
     expect((await sam.call("DELETE", `${at}/members/${andyId}`)).status).toBe(403);
@@ -144,6 +144,9 @@ describe("managing vaults", () => {
     const { token } = (await andy.call("POST", "/tokens", { vaultId: id, name: "Claude" })).body;
     expect((await andy.call("PATCH", at, { name: " New name " })).body).toEqual({ name: "New name" });
     expect((await andy.call("PATCH", at, { name: "" })).status).toBe(400);
+    expect((await andy.call("PATCH", at, { outside: false })).body).toEqual({ outside: false });
+    expect((await andy.call("GET", "/vaults")).body.vaults.find((v: { id: string }) => v.id === id)).toMatchObject({ name: "New name", outside: false });
+    expect((await andy.call("PATCH", at, { outside: true })).status).toBe(200);
     expect(existsSync(folder)).toBe(true);
 
     expect((await andy.call("DELETE", at)).status).toBe(204);

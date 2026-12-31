@@ -37,7 +37,7 @@ export function registerVaultRoutes(api: FastifyInstance, accounts: Accounts, va
   const writer = (request: FastifyRequest) => vaults.open(caller(request), vaultId(request), "edit");
 
   const me = (request: FastifyRequest) => userOf(request).id;
-  const shown = (request: FastifyRequest, { id, name, access, ownerId, ownerName }: VaultInfo) => ({ id, name, access, owner: ownerId === me(request), ownerName });
+  const shown = (request: FastifyRequest, { id, name, access, ownerId, ownerName, outside }: VaultInfo) => ({ id, name, access, owner: ownerId === me(request), ownerName, outside });
   api.get("/vaults", async (request) => ({ vaults: accounts.vaultsFor(me(request)).map((v) => shown(request, v)) }));
   api.post("/vaults", async (request, reply) => {
     const { name } = input(z.strictObject({ name: z.string().max(400) }), request.body);
@@ -70,7 +70,11 @@ export function registerVaultRoutes(api: FastifyInstance, accounts: Accounts, va
 
   // What only a vault's owner may do. Accounts checks that each time.
   api.register(async (vault) => {
-    vault.patch("/", async (request) => ({ name: accounts.renameVault(me(request), vaultId(request), input(z.strictObject({ name: z.string().max(400) }), request.body).name) }));
+    vault.patch("/", async (request) => {
+      const { name, outside } = input(z.strictObject({ name: z.string().max(400).optional(), outside: z.boolean().optional() }), request.body);
+      if (outside !== undefined) await vaults.setOutside(me(request), vaultId(request), outside);
+      return { ...(name !== undefined && { name: accounts.renameVault(me(request), vaultId(request), name) }), ...(outside !== undefined && { outside }) };
+    });
     vault.delete("/", async (request, reply) => { await vaults.remove(me(request), vaultId(request)); return reply.code(204).send(); });
     vault.get("/members", async (request) => ({ members: accounts.members(me(request), vaultId(request)) }));
     vault.post("/members", async (request) => {

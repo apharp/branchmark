@@ -16,8 +16,8 @@ export type Mode = "live" | "source" | "read";
 type Panel = "" | "outline" | "links" | "history";
 const STATUS = { loading: "Opening", saved: "Saved", editing: "Editing", saving: "Saving", waiting: "Waiting for another program’s change to be recorded", offline: "Not saved: the server cannot be reached. Trying again", conflict: "Not saved: two versions", gone: "Not saved: the note is gone", failed: "Not saved" };
 
-export function NotePage({ vault, userId, session, canEdit, phone, tick, mode: wanted, setMode, onMenu, onMissing, say, saving }: {
-  vault: string; userId: string; session: NoteSession; canEdit: boolean; phone: boolean; tick: number; mode: Mode; setMode: (mode: Mode) => void; onMenu: (from: HTMLElement) => void; /** Offers to make a note that a link names. */ onMissing: (target: string) => void; say: (text: string) => void; saving: Saving;
+export function NotePage({ vault, userId, session, canEdit, phone, tick, mode: wanted, setMode, onMenu, onMissing, say, saving, outside }: {
+  vault: string; userId: string; session: NoteSession; canEdit: boolean; phone: boolean; tick: number; mode: Mode; setMode: (mode: Mode) => void; onMenu: (from: HTMLElement) => void; /** Offers to make a note that a link names. */ onMissing: (target: string) => void; say: (text: string) => void; saving: Saving; /** Whether edits by other programs are recorded by themselves. */ outside: boolean;
 }) {
   // Live preview is for writing, so without edit access the finished view takes its place.
   const mode = wanted === "live" && !canEdit ? "read" : wanted;
@@ -150,7 +150,7 @@ export function NotePage({ vault, userId, session, canEdit, phone, tick, mode: w
       <div className="note-main">
         <div className="bar">
           {!phone && tools}
-          <span role="status" className={`status ${session.status}`}>{canEdit || session.status !== "saved" ? <><span className="dot" />{session.status === "editing" && saving === "manual" ? "Not saved yet" : STATUS[session.status]}{session.message && `: ${session.message}`}</> : "You can only read this vault"}</span>
+          <span role="status" className={`status ${session.status}`}>{canEdit || session.status !== "saved" ? <><span className="dot" />{session.status === "editing" && saving === "manual" ? "Not saved yet" : session.status === "waiting" && !outside ? "Not saved: accept the change another program made first" : STATUS[session.status]}{session.message && `: ${session.message}`}</> : "You can only read this vault"}</span>
           {canEdit && session.unsaved && ["editing", "offline", "failed"].includes(session.status) && <div className="buttons">
             {saving === "manual" && <button type="button" className="button small" onClick={() => setDiscarding(true)}>Discard</button>}
             <button type="button" className="button primary small" onMouseDown={(e) => e.preventDefault() /* the cursor stays in the note */} onClick={() => void session.save()}>Save</button></div>}

@@ -97,6 +97,7 @@ function VaultList({ site, say }: Props) {
 function OneVault({ site, vault, say }: Props) {
   const [name, setName] = useState(vault.name);
   const [ending, setEnding] = useState(false);
+  const [error, setError] = useState("");
   const back = async (text: string) => { await site.reload(); say(text); };
   if (!vault.owner) return (
     <Group title={vault.name} intro={`${vault.ownerName} shares this vault with you. You can ${vault.access === "edit" ? "read and edit" : "only read"} it.`}>
@@ -111,6 +112,10 @@ function OneVault({ site, vault, say }: Props) {
         <Form submit="Rename" disabled={!name.trim() || name.trim() === vault.name} action={async () => { await api("PATCH", `/vaults/${vault.id}`, { name }); await back("Renamed."); }}>
           <Field label="Name" value={name} onChange={(e) => setName(e.target.value)} required maxLength={100} hint="Its folder on the server keeps its name." />
         </Form>
+      </Group>
+      <Group title="Edits by other programs"><Problem text={error} />
+        <label className="check"><input type="checkbox" checked={vault.outside} onChange={(e) => { setError(""); void api("PATCH", `/vaults/${vault.id}`, { outside: e.target.checked }).then(() => back("Changed."), (x) => setError(messageOf(x))); }} />Allow outside edits</label>
+        <p className="muted small">Branchmark looks for changes made by Obsidian, sync tools and other programs every few seconds, and records them. Turn it off if only Branchmark changes these notes, which saves that work. A change made anyway is never overwritten: it waits until you accept it.</p>
       </Group>
       <People site={site} vault={vault} say={say} />
       <GitCopy key={vault.id} vault={vault} say={say} />
