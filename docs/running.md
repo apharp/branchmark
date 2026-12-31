@@ -4,6 +4,8 @@ Commands are run in the folder that holds `compose.yaml`. That file and `.env` a
 
 ## Set up
 
+The [quick start](../README.md#quick-start) has the commands for these steps, and says where to put notes you already have.
+
 You need Docker and an HTTPS address. For one computer only, use `BASE_URL=http://localhost:8080` and skip the proxy.
 
 1. Copy `.env.example` to `.env` and fill it in.
@@ -27,14 +29,7 @@ notes.example.com {
 
 ### AI apps
 
-Create an API token under Settings, AI access. It opens one vault, for reading only or for editing, and is shown once. It stops working after 90 days unless you choose otherwise, and Settings shows when it was last used.
-
-- Address: `https://notes.example.com/mcp`
-- Header: `Authorization: Bearer <token>`
-
-In Claude Code: `claude mcp add --transport http branchmark https://notes.example.com/mcp --header "Authorization: Bearer <token>"`
-
-An AI with an editing token can change any note in that vault. Every change is in History and can be undone. Changing your password does not stop tokens. Revoke them under Settings.
+AI apps connect to `https://notes.example.com/mcp` with an API token from Settings, AI access. [Connect AI apps](ai-apps.md) covers each app.
 
 ### Users and sharing
 
@@ -133,7 +128,7 @@ If you build it yourself, rebuild now and then even without a new version, to pi
 ## Limits
 
 - **Not tested:** Safari, Firefox, phones, screen readers, a real power cut, and AI apps other than Claude Code and the standard MCP clients.
-- **AI apps that need a sign-in page** instead of a token, such as ChatGPT and the Claude apps, cannot connect.
+- **AI apps that need a sign-in page** (OAuth) instead of a token, such as ChatGPT, cannot connect. See [Connect AI apps](ai-apps.md#chatgpt).
 - **Other programs** may edit the same files. If one writes at the very moment Branchmark does, its change can be lost. The gap is a few milliseconds.
 - **Links:** a move or rename in Branchmark updates links in other notes. A move by another program does not, but Broken links in the vault menu lists what stopped working. Notes over 2 MB are not checked.
 - **Sizes:** notes open up to 2 MB. Added files can be up to 25 MB. A folder with over 100,000 items cannot be opened as a vault.
