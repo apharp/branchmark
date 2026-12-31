@@ -30,6 +30,8 @@ export const visible = (path: string) => !path.split("/").some(isHidden);
 
 interface Seen { stamp: string; blob: string }
 interface OnDisk { type: "file" | "link"; blob: string }
+/** Another program can take something away between listing a folder and reading it. Then it is not there. */
+const gone = (e: NodeJS.ErrnoException) => { if (e.code === "ENOENT" || e.code === "ENOTDIR") return null; throw e; };
 
 /** Finds outside changes by comparing names and content, not Git's index, which can miss a change of capitals. */
 export class OutsideScanner {
@@ -77,7 +79,9 @@ export class OutsideScanner {
     const found = new Map<string, OnDisk>();
     const seen = new Map<string, Seen>();
     const visit = async (folder: string) => {
-      const entries = await readdir(join(this.#git.root, folder), { withFileTypes: true });
+      const listed = readdir(join(this.#git.root, folder), { withFileTypes: true });
+      const entries = await (folder ? listed.catch(gone) : listed); // without the vault itself, nothing can be said
+      if (!entries) return;
       if (folder && entries.some((e) => e.name.toLowerCase() === ".git")) return;
       for (const entry of entries) {
         const path = folder ? `${folder}/${entry.name}` : entry.name;
@@ -85,12 +89,18 @@ export class OutsideScanner {
         if (entry.isDirectory()) { await visit(path); continue; }
         if (!tracked.has(path) && !(entry.isFile() && isNote(path) && visible(path))) continue;
         const file = join(this.#git.root, path);
-        if (entry.isSymbolicLink()) found.set(path, { type: "link", blob: blobId(await readlink(file, { encoding: "buffer" })) });
+        if (entry.isSymbolicLink()) {
+          const target = await readlink(file, { encoding: "buffer" }).catch(gone);
+          if (target) found.set(path, { type: "link", blob: blobId(target) });
+        }
         if (!entry.isFile()) continue;
-        const stat = await lstat(file, { bigint: true });
+        const stat = await lstat(file, { bigint: true }).catch(gone);
+        if (!stat) continue;
         const stamp = [stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join();
         const known = this.#seen.get(path);
-        const now = known?.stamp === stamp ? known : { stamp, blob: await hashFile(file, Number(stat.size)) };
+        const blob = known?.stamp === stamp ? known.blob : await hashFile(file, Number(stat.size)).catch(gone);
+        if (blob === null) continue;
+        const now = { stamp, blob };
         seen.set(path, now);
         found.set(path, { type: "file", blob: now.blob });
       }
