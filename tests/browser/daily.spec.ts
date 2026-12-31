@@ -1,3 +1,6 @@
+import { mkdtempSync, readdirSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { editor, expect, test } from "./app.ts";
 
 test("today's note and a document from a template", async ({ app, page, vault }) => {
@@ -29,4 +32,22 @@ test("today's note and a document from a template", async ({ app, page, vault })
   await page.getByLabel("Start from").selectOption("Day");
   await page.getByRole("button", { name: "Create" }).click();
   await expect(editor(page)).toContainText("Plan Trip");
+});
+
+test.describe("nightly backups", () => {
+  const to = mkdtempSync(join(tmpdir(), "branchmark-nightly-"));
+  test.use({ serverEnv: { BACKUP_TO: to } });
+  test("an administrator turns them on, and the first is made at once", async ({ app, page, vault }) => {
+    test.skip(!!process.env.IMAGE, "The folder is on this computer.");
+    await page.goto(`${app.url}/settings/${vault.id}/server`);
+    const group = page.getByRole("region", { name: "Nightly backups" });
+    await group.getByLabel("Make a backup every night").check();
+    await group.getByLabel("Time").fill("02:15");
+    await group.getByLabel("How many to keep").fill("3");
+    await group.getByRole("button", { name: "Save" }).click();
+    await expect(page.getByText("Nightly backups are on.")).toBeVisible();
+    await expect.poll(() => readdirSync(to).filter((n) => n.endsWith("Z")).length).toBe(1);
+    await page.getByRole("button", { name: "Check again" }).click();
+    await expect(page.getByText(/Last backup\s*Just now/i)).toBeVisible();
+  });
 });

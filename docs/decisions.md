@@ -38,7 +38,7 @@ Interface mock-up: https://claude.ai/artifact/NgLF3NMiLR2pnqGkdcLp1E
 | 26 | Each vault can push to one private repository over SSH, with a deploy key of its own made on the server. It checks that the repository is private and empty, never forces, and never pulls. | Andy relies on Git for safekeeping. A key for one repository opens nothing else. |
 | 27 | New API tokens last 90 days unless another time is chosen, and show when they were last used. *Proposed.* | A forgotten token stops by itself. |
 | 28 | Removing a vault hides it and keeps its files. Its owner can put it back. *Proposed.* | Removing must never lose notes. |
-| 29 | Nightly backups are not built. | Andy runs this in Docker with a Git copy. The backup command stays. |
+| 29 | Nightly backups are not built. *Replaced by 37.* | Andy runs this in Docker with a Git copy. The backup command stays. |
 | 30 | A move updates links in other notes, both `[[wiki]]` and Markdown ones, unless told not to. The move is one commit and the link updates are a second. *Details proposed.* | A pure move keeps a note's history easy to follow. |
 | 31 | Notes that another program changed and Git does not hold yet are never rewritten for links. They are listed instead. *Proposed.* | The change could not be undone. |
 | 32 | Undoing in Recent changes always adds a new commit. If later edits touch the same lines, it refuses. *Proposed.* | Nothing is ever lost by undoing. |
@@ -46,6 +46,7 @@ Interface mock-up: https://claude.ai/artifact/NgLF3NMiLR2pnqGkdcLp1E
 | 34 | Each vault has a setting for outside edits, on by default. Off, nothing is checked every few seconds, and any outside change waits for a person. On again, waiting changes are recorded by the usual rules. *Details proposed.* | Andy asked for the setting. Waiting is safer than ignoring: no change is ever overwritten unseen. |
 | 35 | Tags come from a note's text and its `tags` property, by Obsidian's rules. A note with `#project/house` also counts for `#project`. Capitals do not matter. Renaming a tag everywhere comes later. *Proposed.* | Listing changes nothing. Renaming would rewrite many notes at once. |
 | 36 | Templates and daily notes use the folders and names from Obsidian's own settings in the vault, until its owner chooses others in Branchmark. Without either, the folders are `Templates` and `Daily`, and names are `YYYY-MM-DD`. "Today" is the day on the person's own device. *Proposed.* | Both programs then open the same daily note. The server's clock may be in another time zone. |
+| 37 | The server can make a backup every night. An administrator turns it on in the app. It is off at first, keeps 7, and never deletes backups made by hand. Failures show as a notice to administrators. *Proposed.* | Backups fill a disk and hold everyone's notes, so a person should decide. |
 
 ## How backup works
 

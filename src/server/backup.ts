@@ -19,6 +19,8 @@ interface Manifest {
   format: number; made: string;
   /** False when a vault could not be copied. */
   complete: boolean;
+  /** Made on a schedule, so it may also be removed on one. */
+  nightly?: boolean;
   /** Covers the name and content of every other file in the backup. */
   digest: string;
   vaults: { id: string; name: string; /** Its folder below `vaults`, or null when it is missing here. */ folder: string | null; notes: number }[];
@@ -74,9 +76,9 @@ async function ownObjects(source: string, copy: string) {
 
 /**
  * Copies every vault, its whole history, its trash and the accounts into a new folder. Safe while the server runs: changes to a vault wait while it is copied.
- * With `keep`, older backups beyond that number are removed, but only after a complete one.
+ * With `keep`, older backups beyond that number are removed, but only after a complete one. A nightly one counts and removes only other nightly ones.
  */
-export async function backUp({ vaults: root, state, to, keep }: { vaults: string; state: string; to: string; keep?: number | undefined }): Promise<Report> {
+export async function backUp({ vaults: root, state, to, keep, nightly = false }: { vaults: string; state: string; to: string; keep?: number | undefined; nightly?: boolean }): Promise<Report> {
   if (!existsSync(join(state, "app.sqlite"))) throw new Error("There is nothing to back up: STATE_ROOT holds no Branchmark accounts.");
   if (!(await lstat(to).catch(() => null))?.isDirectory()) throw new Error("The folder for backups does not exist. Make it first, so that a missing disk is noticed.");
   const accounts = new Accounts(state);
@@ -93,7 +95,7 @@ export async function backUp({ vaults: root, state, to, keep }: { vaults: string
     accounts.copyTo(join(part, "app.sqlite"));
 
     const report: Report = { folder: final, vaults: [], problems: [], complete: true };
-    const manifest: Manifest = { format: FORMAT, made: made.toISOString(), complete: true, digest: "", vaults: [] };
+    const manifest: Manifest = { format: FORMAT, made: made.toISOString(), complete: true, ...(nightly && { nightly }), digest: "", vaults: [] };
     const taken = new Set<string>();
     for (const { id, name, folder, removed } of accounts.allVaults()) {
       const source = resolve(root, folder);
@@ -131,7 +133,8 @@ export async function backUp({ vaults: root, state, to, keep }: { vaults: string
     await promisify(execFile)("sync"); // everything is on the disk before the backup gets its real name
     await rename(part, final);
     accounts.setFact("backup", JSON.stringify({ made: manifest.made, complete: report.complete } satisfies LastBackup));
-    if (keep && report.complete) await prune(to, keep);
+    if (keep && nightly) await pruneNightly(to, keep);
+    else if (keep && report.complete) await prune(to, keep);
     return report;
   } catch (error) {
     await rm(part, { recursive: true, force: true });
@@ -145,6 +148,15 @@ async function prune(to: string, keep: number) {
   for (const name of (await readdir(to)).filter((n) => NAME.test(n)).sort().reverse()) {
     if (complete >= keep) await rm(join(to, name), { recursive: true, force: true });
     else if (!name.endsWith(".part") && (await readManifest(join(to, name)).catch(() => null))?.complete) complete++;
+  }
+}
+
+/** The same for nightly ones. Backups made by hand stay. Incomplete ones are counted apart, so that they cannot push out a good one or fill the disk. */
+async function pruneNightly(to: string, keep: number) {
+  const seen = { complete: 0, incomplete: 0 };
+  for (const name of (await readdir(to)).filter((n) => NAME.test(n) && !n.endsWith(".part")).sort().reverse()) {
+    const manifest = await readManifest(join(to, name)).catch(() => null);
+    if (manifest?.nightly && ++seen[manifest.complete ? "complete" : "incomplete"] > keep) await rm(join(to, name), { recursive: true, force: true });
   }
 }
 

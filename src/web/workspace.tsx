@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { Site, Theme } from "./app.tsx";
-import { ApiError, api, messageOf, query, signedOut, vaultLabel, type Listing, type VaultEvent, type VaultInfo } from "./api.ts";
+import { ApiError, api, messageOf, query, signedOut, vaultLabel, type Listing, type Nightly, type VaultEvent, type VaultInfo } from "./api.ts";
 import { openToday } from "./daily.ts";
 import { useDrag, type Drag } from "./drag.ts";
 import { isAttachment, isPicture } from "./files.ts";
@@ -40,6 +40,14 @@ export function Workspace({ site, vault, route: anyRoute, notice, noticed }: { s
   const [leaving, setLeaving] = useState(0);
   const [toast, setToast] = useState<{ text: string; action?: { label: string; go: () => void } } | null>(null);
   const [held, setHeld] = useState<Held[]>([]);
+  const [backupProblem, setBackupProblem] = useState("");
+  useEffect(() => {
+    if (!site.user.admin) return;
+    const look = () => { api<{ nightly: Nightly | null }>("GET", "/status/nightly").then(({ nightly }) => setBackupProblem(nightly?.problem ?? ""), () => {}); };
+    look();
+    const timer = setInterval(look, 30 * 60_000);
+    return () => clearInterval(timer);
+  }, [site.user.admin, anyRoute.page === "settings"]);
   const [missing, setMissing] = useState(false);
   const [tick, setTick] = useState(0);
   const drafts = useSyncExternalStore(watchDrafts, () => draftPaths(site.user.id, vault.id).sort().join("\n")).split("\n").filter(Boolean);
@@ -309,6 +317,7 @@ export function Workspace({ site, vault, route: anyRoute, notice, noticed }: { s
               {crumbs.map((c, i) => <span key={i}><span aria-hidden="true">/</span>{i < crumbs.length - 1 ? <Link href={folderUrl(vault.id, crumbs.slice(0, i + 1).join("/"))}>{c}</Link> : <span aria-current="page">{route.page === "note" ? title(c) : c}</span>}</span>)}
             </nav>
           </div>}
+          {backupProblem && route.page !== "settings" && <div className="banner"><span>{backupProblem}</span><Link href={settingsUrl(vault.id, "server")}>Show</Link></div>}
           {held.length > 0 && route.page !== "outside" && <div className="banner"><span>{count(held.length, "change")} made outside Branchmark {held.length === 1 ? "needs" : "need"} your decision.</span><Link href={`/outside/${vault.id}`}>Review</Link></div>}
           {route.page === "note" && session && session.path === route.path && <NotePage key={session.path} vault={vault.id} userId={site.user.id} session={session} canEdit={canEdit} phone={phone} tick={tick} mode={mode} setMode={setMode} onMissing={makeMissing} say={say} saving={site.user.saving} outside={vault.outside}
             onMenu={(from) => itemMenu({ path: session.path, kind: "note" }, from)} />}

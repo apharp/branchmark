@@ -71,16 +71,27 @@ New saves are sent within about half a minute. Branchmark never overwrites or de
 
 ## Back up
 
+### Every night
+
+An administrator can turn on nightly backups under Settings, Server, and choose the time and how many to keep. They go to `BACKUP_DIR`. The first one is made at once, so that a mistake shows straight away.
+
+- If the server is off at that time, the backup is made when it is on again.
+- When one fails, administrators see a notice in the app, and it is tried again every hour.
+- Only older nightly backups are deleted. Ones made with the command below stay until you remove them.
+- Without Docker, set `BACKUP_TO` to an existing folder outside the vaults and the state folder. An older `compose.yaml` needs the line `BACKUP_TO: /backup` under `environment`.
+
+### By hand
+
 ```bash
 docker compose exec branchmark node src/server/admin.ts backup /backup 7
 ```
 
-This makes a new folder in `BACKUP_DIR` with every vault, its whole history, its trash, the accounts and the API tokens. The number is how many backups to keep. Leave it out to keep all.
+This makes a new folder in `BACKUP_DIR` with every vault, its whole history, its trash, the accounts and the API tokens. The number is how many backups to keep, nightly ones included. Leave it out to keep all.
 
 - It is safe while Branchmark runs. Saves wait while their vault is copied, usually for a few seconds.
 - The notes are ordinary files under `vaults`, readable without Branchmark.
 - If a vault cannot be read, the others are still backed up, the command says which one is missing and ends with an error, and no older backup is removed.
-- Nothing runs it for you. Schedule it, for example just before a nightly Kopia snapshot of `BACKUP_DIR`.
+- If another program copies `BACKUP_DIR` elsewhere, such as Kopia, let it run after the nightly backup.
 - Backups are not encrypted. They hold your notes, password hashes and token hashes. Keep a copy on another device.
 - The keys for Git copies are left out. After restoring, turn each copy off and set it up again.
 - Copying the live vault and state folders with another tool can catch a change halfway. Copy a backup instead.

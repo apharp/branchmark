@@ -6,6 +6,7 @@ import { VaultError } from "../errors.ts";
 import { applyChangeSet, type ChangeSetJson } from "../edits/changeset.ts";
 import { editNote, readText } from "../notes.ts";
 import { MAX_FILE_BYTES } from "../vault/files.ts";
+import type { Nightly } from "../nightly.ts";
 import type { Vaults } from "../vault/vaults.ts";
 import type { VaultEvent } from "../vault/vault.ts";
 import { sendAttachment } from "./attachments.ts";
@@ -29,7 +30,7 @@ const HEARTBEAT_MS = 25_000;
 const MAX_BEHIND = 1024 * 1024;
 
 /** The web app's API. Every vault route names its vault, and access is checked again on each request. */
-export function registerVaultRoutes(api: FastifyInstance, accounts: Accounts, vaults: Vaults) {
+export function registerVaultRoutes(api: FastifyInstance, accounts: Accounts, vaults: Vaults, nightly: Nightly | null) {
   const vaultId = (request: FastifyRequest) => input(z.object({ vault: id }), request.params).vault;
   const caller = (request: FastifyRequest) => ({ userId: userOf(request).id });
   const actor = (request: FastifyRequest) => ({ kind: "web", name: userOf(request).username, userId: userOf(request).id }) as const;
@@ -95,10 +96,18 @@ export function registerVaultRoutes(api: FastifyInstance, accounts: Accounts, va
     vault.delete("/remote", async (request, reply) => { await vaults.turnRemoteOff(me(request), vaultId(request)); return reply.code(204).send(); });
   }, { prefix: "/vaults/:vault" });
 
+  const administrator = (request: FastifyRequest) => { if (!userOf(request).admin) throw new VaultError("PERMISSION_DENIED", "Only an administrator can see how the server is doing."); };
+  api.get("/status/nightly", async (request) => { administrator(request); return { nightly: nightly?.status() ?? null }; });
+  api.patch("/status/nightly", async (request) => {
+    administrator(request);
+    const settings = input(z.strictObject({ on: z.boolean(), at: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, "Use a time such as 03:00."), zone: z.string().min(1).max(100), keep: z.number().int().min(1).max(365) }), request.body);
+    if (!nightly) throw new VaultError("INVALID_INPUT", "This server cannot make nightly backups.");
+    return { nightly: nightly.set(settings) };
+  });
   api.get("/status", async (request) => {
-    if (!userOf(request).admin) throw new VaultError("PERMISSION_DENIED", "Only an administrator can see how the server is doing.");
+    administrator(request);
     const backup = accounts.fact("backup");
-    return { version: VERSION, started: new Date(Date.now() - process.uptime() * 1000).toISOString(), backup: backup && JSON.parse(backup) as LastBackup, users: accounts.users().filter((u) => !u.disabled).length,
+    return { version: VERSION, started: new Date(Date.now() - process.uptime() * 1000).toISOString(), backup: backup && JSON.parse(backup) as LastBackup, nightly: nightly?.status() ?? null, users: accounts.users().filter((u) => !u.disabled).length,
       ...await vaults.health(me(request)) };
   });
 

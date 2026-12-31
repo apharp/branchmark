@@ -1,7 +1,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 import type { Site } from "./app.tsx";
 import { dailyPath, type Layout } from "../shared/dates.ts";
-import { api, messageOf, vaultLabel, type Saving, type User, type VaultInfo } from "./api.ts";
+import { api, messageOf, vaultLabel, type Nightly, type Saving, type User, type VaultInfo } from "./api.ts";
 import type { Templates } from "./daily.ts";
 import { Page } from "./pages.tsx";
 import { folderUrl, navigate, noteUrl, settingsUrl, title } from "./paths.ts";
@@ -307,11 +307,34 @@ function Users({ site, say }: Props) {
 
 interface Disk { free: number; total: number }
 interface Status {
-  version: string; started: string; backup: { made: string; complete: boolean } | null; users: number; disk: { vaults: Disk; state: Disk };
+  version: string; started: string; backup: { made: string; complete: boolean } | null; nightly: Nightly | null; users: number; disk: { vaults: Disk; state: Disk };
   vaults: { id: string; name: string | null; ownerName: string; problem: string | null; held: number; remote: { pushedAt: string | null; error: string | null; current: boolean } | null }[];
 }
 const size = (bytes: number) => { const units = ["B", "KB", "MB", "GB", "TB"]; let n = 0; while (bytes >= 1000 && n < 4) { bytes /= 1000; n++; } return `${bytes.toLocaleString("en", { maximumFractionDigits: bytes < 10 && n ? 1 : 0 })} ${units[n]}`; };
-function Server({ site }: Props) {
+/** When the server makes backups on its own. */
+function NightlyBackups({ nightly, say, reload }: { nightly: Nightly; say: Say; reload: () => Promise<void> }) {
+  const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const [on, setOn] = useState(nightly.on);
+  const [at, setAt] = useState(nightly.at);
+  const [keep, setKeep] = useState(String(nightly.keep));
+  const same = on === nightly.on && at === nightly.at && Number(keep) === nightly.keep && (!on || zone === nightly.zone);
+  return (
+    <Group title="Nightly backups" intro="Copies every vault, its history, the accounts and the tokens into the server’s backup folder. Backups are not encrypted, so keep a copy on another device in a safe place.">
+      {!nightly.possible && <p>This server has no folder for backups yet. Set <code>BACKUP_TO</code> to one, and restart it.</p>}
+      <Problem text={nightly.problem ?? ""} />
+      {(nightly.possible || nightly.on) && <Form submit="Save" disabled={same || !at || !(Number.isInteger(Number(keep)) && Number(keep) >= 1 && Number(keep) <= 365)} action={async () => {
+        await api("PATCH", "/status/nightly", { on, at, zone, keep: Number(keep) }); await reload(); say(on && !nightly.on ? "Nightly backups are on. The first one is being made now." : "Saved.");
+      }}>
+        <label className="check"><input type="checkbox" checked={on} onChange={(e) => setOn(e.target.checked)} /><span>Make a backup every night</span></label>
+        {on && <><Field label="Time" type="time" value={at} onChange={(e) => setAt(e.target.value)} required hint={`In ${zone.replaceAll("_", " ")}. If the server is off then, the backup is made when it is on again.`} />
+          <Field label="How many to keep" type="number" min={1} max={365} value={keep} onChange={(e) => setKeep(e.target.value)} required hint="Older nightly backups are deleted. Backups made with the command stay." /></>}
+      </Form>}
+      {nightly.running && <p className="muted" role="status">A backup is being made.</p>}
+    </Group>
+  );
+}
+
+function Server({ site, say }: Props) {
   const [status, load, failed] = useLoaded<Status>("/status");
   if (!status) return failed ? <Problem text={failed} /> : <p className="muted" role="status">Checking…</p>;
   const { backup, disk } = status;
@@ -328,6 +351,7 @@ function Server({ site }: Props) {
           <li><div><strong>Users</strong><small>{count(status.users, "active user")}{site.provider ? `. ${site.provider} is set up for signing in` : ""}</small></div></li>
         </ul>
       </Group>
+      {status.nightly && <NightlyBackups key={JSON.stringify([status.nightly.on, status.nightly.at, status.nightly.keep])} nightly={status.nightly} say={say} reload={load} />}
       <Group title="Vaults">
         <ul className="lines">{status.vaults.map((v) => <li key={v.id}><Icon name="folder" /><div><strong>{v.name ?? `A vault of ${v.ownerName}`}</strong>
           <small className={v.problem ? "error" : ""}>{v.problem ?? (v.held ? `${count(v.held, "outside change")} waiting for a decision` : "Working, with nothing waiting")}</small>
