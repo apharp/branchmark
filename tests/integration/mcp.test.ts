@@ -79,7 +79,7 @@ describe("MCP with an API token", () => {
     expect(await status({ authorization, host: "evil.example" })).toBe(403);
     expect(await status({ authorization, origin: "https://evil.example" })).toBe(403);
     expect(await status({ authorization })).not.toBe(401);
-    accounts.setDisabled(userId, true);
+    accounts.setDisabled(userId, true, { force: true });
     expect(await status({ authorization })).toBe(401);
     accounts.setDisabled(userId, false);
     expect(await status({ authorization })).not.toBe(401);

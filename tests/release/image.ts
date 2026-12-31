@@ -78,6 +78,20 @@ async function use(url: string, code: string) {
   return { id, token };
 }
 
+/** The copy to a Git server: makes the key, or turns the copy on and waits until everything has arrived. */
+async function remote(url: string, id: string, address?: string) {
+  const browser = site(url);
+  await browser.ok("POST", "/session", { username: "andy", password: PASSWORD });
+  const path = `/vaults/${id}/remote`;
+  if (!address) return (await browser.ok("POST", `${path}/key`)).publicKey as string;
+  await browser.ok("POST", path, { url: address });
+  let status = await browser.ok("GET", path);
+  for (let i = 0; i < 80 && !status.current; i++) { await sleep(250); status = await browser.ok("GET", path); }
+  assert(status.current && !status.error && status.hostKeys.length, JSON.stringify(status));
+  await browser.ok("DELETE", path);
+  return status.pushed as string;
+}
+
 /** After a restart or a restore: everything is still there. */
 async function check(url: string, { id, token }: { id: string; token: string }, restored: boolean) {
   const browser = site(url);
@@ -133,7 +147,8 @@ async function compose() {
     await up("first");
     const code = /Setup code: (\w+)/.exec(docker("first", "logs", "branchmark"))?.[1];
     assert(code, "no setup code in the log");
-    const kept = step("use", url, code);
+    const used = step("use", url, code);
+    const kept = JSON.parse(used) as { id: string };
     // That visitor is blocked for a minute now. Someone at another address must not be.
     const ask = `require("https").request({ host: "${net}.10", servername: "notes.localhost", rejectUnauthorized: false, path: "/api/session", method: "POST", headers: { host: "notes.localhost:${port}", origin: "${url}", "content-type": "application/json" } }, (r) => { console.log(r.statusCode); r.resume(); }).end('{"username":"andy","password":"x"}')`;
     assert.equal(docker("first", "exec", "-T", "branchmark", "node", "-e", ask).trim(), "401");
@@ -141,14 +156,21 @@ async function compose() {
 
     docker("first", "restart", "branchmark");
     docker("first", "up", "-d", "--wait");
-    step("check", url, kept);
+    step("check", url, used);
     passed("T11: a restart keeps notes, accounts, API tokens and search");
+    const onHost = (command: string) => docker("first", "exec", "-T", "git-host", "sh", "-c", command).trim();
+    const key = JSON.parse(step("remote", url, kept.id)) as string;
+    assert.match(key, /^ssh-ed25519 [\w+/=]+ branchmark$/);
+    onHost(`echo '${key}' >> /home/git/.ssh/authorized_keys`);
+    const sent = JSON.parse(step("remote", url, kept.id, "git@git-host:notes.git")) as string;
+    assert.equal(onHost("git --git-dir=/home/git/notes.git -c safe.directory=* log --all -1 --format=%H"), sent);
+    passed("a vault's history is copied to a real Git server over SSH, with its own key");
     process.stdout.write(docker("first", "exec", "-T", "branchmark", "node", admin, "backup", "/backup", "3"));
     docker("first", "down");
     const [name] = readdirSync(join(top, "backup"));
     process.stdout.write(docker("second", "run", "--rm", "-T", "--no-deps", "branchmark", "node", admin, "restore", `/backup/${name}`));
     await up("second");
-    step("check", url, kept, "restored");
+    step("check", url, used, "restored");
     passed("T11: a backup restored into a clean installation has the notes, history, trash, accounts and API tokens");
     const log = docker("second", "logs", "branchmark").split("\n").filter((l) => /\dZ /.test(l));
     assert.deepEqual(log, []);
@@ -224,6 +246,7 @@ const PARTS: Record<string, () => Promise<void>> = {
 };
 const [part, ...args] = process.argv.slice(2);
 if (part === "use") console.log(JSON.stringify(await use(args[0]!, args[1]!)));
+else if (part === "remote") console.log(JSON.stringify(await remote(args[0]!, args[1]!, args[2])));
 else if (part === "check") await check(args[0]!, JSON.parse(args[1]!), args[2] === "restored");
 else if (part) await PARTS[part]!();
 else {

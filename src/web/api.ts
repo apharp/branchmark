@@ -1,5 +1,9 @@
-export interface User { id: string; username: string; admin: boolean }
-export interface VaultInfo { id: string; name: string; access: "read" | "edit" }
+/** When notes save: after a pause in typing, or only when told to. */
+export type Saving = "auto" | "manual";
+export interface User { id: string; username: string; admin: boolean; saving: Saving; /** Whether they can sign in through the provider. */ linked: boolean }
+export interface VaultInfo { id: string; name: string; access: "read" | "edit"; /** Whether it is this person's own. */ owner: boolean; ownerName: string }
+/** A vault's name, with its owner when it is someone else's. */
+export const vaultLabel = (vault: VaultInfo) => (vault.owner ? vault.name : `${vault.name} (${vault.ownerName})`);
 export interface Listing { folders: string[]; notes: string[]; /** Pictures and other attachments. */ files: string[] }
 export interface Version { commit: string; path: string }
 export interface HistoryEntry extends Version {
@@ -22,8 +26,9 @@ export const signedOut = new EventTarget();
 export async function api<T = void>(method: "GET" | "POST" | "PATCH" | "DELETE", url: string, body?: object | Blob): Promise<T> {
   let reply: Response;
   let data: any = null;
+  const json = body && !(body instanceof Blob) ? JSON.stringify(body) : null;
   try {
-    reply = await fetch(`/api${url}`, { method, ...(body && (body instanceof Blob ? { headers: { "Content-Type": "application/octet-stream" }, body } : { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })) });
+    reply = await fetch(`/api${url}`, { method, ...(body && (body instanceof Blob ? { headers: { "Content-Type": "application/octet-stream" }, body } : { headers: { "Content-Type": "application/json" }, body: json })), ...(json && json.length < 20_000 && { keepalive: true }) }); // finishes even if the page closes
     const text = await reply.text();
     if (text) data = JSON.parse(text);
   } catch { throw new ApiError("OFFLINE", "The server cannot be reached."); }

@@ -1,6 +1,6 @@
 import { existsSync, readdirSync, renameSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { NOTES, PASSWORD, editor, expect, show, test } from "./app.ts";
+import { NOTES, PASSWORD, editor, expect, save, show, test } from "./app.ts";
 
 const STORY = "Projects/The Sacred Divide/Story Bible.md";
 const at = (path: string) => path.split("/").map(encodeURIComponent).join("/");
@@ -94,6 +94,7 @@ test("reading: formatted, links work, and nothing in a note can run or load", as
 });
 
 test("editing changes one line, keeps mixed line endings, and saves on its own", async ({ app, page, vault }) => { // T02, T19
+  await page.clock.install();
   await page.goto(`${app.url}/v/${vault.id}/Mixed.md`);
   await show(page, "Source");
   await expect(editor(page)).toContainText("third");
@@ -102,6 +103,10 @@ test("editing changes one line, keeps mixed line endings, and saves on its own",
   await page.keyboard.press("End");
   await page.keyboard.type(" line");
   await expect(page.getByRole("status").first()).toHaveText("Editing");
+  await page.clock.runFor(50_000);
+  await page.keyboard.press("Shift");
+  expect(app.disk("Mixed.md")).toBe(NOTES["Mixed.md"]);
+  await page.clock.runFor(11_000);
   await expect.poll(() => app.disk("Mixed.md")).toBe("first\r\nsecond line\nthird\r\nfourth\r\n");
   await expect(page.getByRole("status").first()).toHaveText("Saved");
   await page.keyboard.press("Home");
@@ -188,6 +193,7 @@ test("files: create, rename with a link warning, duplicate, move, trash and undo
   await page.getByRole("button", { name: "Create" }).click();
   await editor(page).click();
   await page.keyboard.type("# Places");
+  await save(page);
   const base = "Projects/The Sacred Divide";
   await expect.poll(() => app.disk(`${base}/Places: north & south?.md`)).toBe("# Places");
 
@@ -270,6 +276,7 @@ test("changes by other programs show up, and deletions wait for a decision", asy
 
 test("settings: make and revoke an API token", async ({ app, page, vault }) => {
   await page.goto(`${app.url}/settings/${vault.id}`);
+  await page.getByRole("link", { name: "AI access" }).click();
   await page.getByRole("button", { name: "New API token" }).click();
   await page.getByLabel(/Which app/).fill("Claude Code");
   await page.getByRole("button", { name: "Create token" }).click();
@@ -277,6 +284,7 @@ test("settings: make and revoke an API token", async ({ app, page, vault }) => {
   const list = () => page.request.post(`${app.url}/mcp`, { headers: { authorization: `Bearer ${token}`, accept: "application/json, text/event-stream" }, data: { jsonrpc: "2.0", id: 1, method: "tools/list" } });
   expect(await (await list()).text()).not.toContain('"name":"edit_note"');
   await page.getByRole("button", { name: "Done" }).click();
+  await expect(page.getByText(/Not used yet\. Expires on/)).toBeVisible();
   await page.getByRole("button", { name: "Revoke" }).click();
   await page.getByRole("dialog").getByRole("button", { name: "Revoke" }).click();
   await expect(page.getByText("Revoked.")).toBeVisible();

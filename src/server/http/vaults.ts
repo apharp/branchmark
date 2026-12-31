@@ -1,6 +1,7 @@
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { z } from "zod";
-import type { Accounts } from "../auth/accounts.ts";
+import type { Accounts, VaultInfo } from "../auth/accounts.ts";
+import type { LastBackup } from "../backup.ts";
 import { VaultError } from "../errors.ts";
 import { applyChangeSet, type ChangeSetJson } from "../edits/changeset.ts";
 import { editNote, readText } from "../notes.ts";
@@ -9,6 +10,7 @@ import type { Vaults } from "../vault/vaults.ts";
 import type { VaultEvent } from "../vault/vault.ts";
 import { sendAttachment } from "./attachments.ts";
 import { input } from "./input.ts";
+import { VERSION } from "../version.ts";
 import { userOf } from "./session.ts";
 
 const path = z.string().max(4096);
@@ -33,11 +35,13 @@ export function registerVaultRoutes(api: FastifyInstance, accounts: Accounts, va
   const reader = (request: FastifyRequest) => vaults.open(caller(request), vaultId(request), "read");
   const writer = (request: FastifyRequest) => vaults.open(caller(request), vaultId(request), "edit");
 
-  api.get("/vaults", async (request) => ({ vaults: accounts.vaultsFor(userOf(request).id).map(({ id, name, access }) => ({ id, name, access })) }));
+  const me = (request: FastifyRequest) => userOf(request).id;
+  const shown = (request: FastifyRequest, { id, name, access, ownerId, ownerName }: VaultInfo) => ({ id, name, access, owner: ownerId === me(request), ownerName });
+  api.get("/vaults", async (request) => ({ vaults: accounts.vaultsFor(me(request)).map((v) => shown(request, v)) }));
   api.post("/vaults", async (request, reply) => {
     const { name } = input(z.strictObject({ name: z.string().max(400) }), request.body);
     const made = await vaults.create(userOf(request).id, name);
-    return reply.code(201).send({ id: made.id, name: made.name, access: made.access });
+    return reply.code(201).send(shown(request, made));
   });
 
   // Existing folders on the server. Only the administrator gets past Vaults here.
@@ -47,17 +51,49 @@ export function registerVaultRoutes(api: FastifyInstance, accounts: Accounts, va
   api.post("/places/open", async (request, reply) => {
     const { name, copy, ...from } = input(z.strictObject({ ...place, name: z.string().max(400), copy: z.boolean() }), request.body);
     const made = await vaults.adopt(userOf(request).id, { place: from, name, copy });
-    return reply.code(201).send({ id: made.id, name: made.name, access: made.access });
+    return reply.code(201).send(shown(request, made));
   });
 
   api.get("/tokens", async (request) => ({ tokens: accounts.tokensFor(userOf(request).id) }));
   api.post("/tokens", async (request, reply) => {
-    const body = input(z.strictObject({ vaultId: id, name: z.string().max(400), access: access.default("read") }), request.body);
-    return reply.code(201).send(accounts.createToken(userOf(request).id, body.vaultId, body.name, body.access));
+    const body = input(z.strictObject({ vaultId: id, name: z.string().max(400), access: access.default("read"), days: z.number().int().min(1).max(3650).nullable().default(null) }), request.body);
+    return reply.code(201).send(accounts.createToken(userOf(request).id, body.vaultId, body.name, body.access, body.days));
   });
   api.delete("/tokens/:id", async (request, reply) => {
     accounts.revokeToken(userOf(request).id, input(z.object({ id }), request.params).id);
     return reply.code(204).send();
+  });
+
+  api.get("/vaults/removed", async (request) => ({ vaults: accounts.removedVaults(me(request)) }));
+  api.post("/vaults/removed/:vault", async (request) => shown(request, await vaults.putBack(me(request), vaultId(request))));
+
+  // What only a vault's owner may do. Accounts checks that each time.
+  api.register(async (vault) => {
+    vault.patch("/", async (request) => ({ name: accounts.renameVault(me(request), vaultId(request), input(z.strictObject({ name: z.string().max(400) }), request.body).name) }));
+    vault.delete("/", async (request, reply) => { await vaults.remove(me(request), vaultId(request)); return reply.code(204).send(); });
+    vault.get("/members", async (request) => ({ members: accounts.members(me(request), vaultId(request)) }));
+    vault.post("/members", async (request) => {
+      const body = input(z.strictObject({ username: z.string().max(200), access }), request.body);
+      accounts.share(me(request), vaultId(request), body.username, body.access);
+      return { members: accounts.members(me(request), vaultId(request)) };
+    });
+    /** A member may also remove themselves. */
+    vault.delete("/members/:id", async (request, reply) => { accounts.unshare(me(request), vaultId(request), input(z.object({ id }), request.params).id); return reply.code(204).send(); });
+    vault.get("/remote", async (request) => vaults.remote(me(request), vaultId(request)));
+    vault.post("/remote/key", async (request) => ({ publicKey: await vaults.makeRemoteKey(me(request), vaultId(request)) }));
+    vault.post("/remote", async (request) => {
+      await vaults.turnRemoteOn(me(request), vaultId(request), input(z.strictObject({ url: z.string().max(1000) }), request.body).url);
+      return vaults.remote(me(request), vaultId(request));
+    });
+    vault.post("/remote/push", async (request) => { await vaults.pushRemote(me(request), vaultId(request)); return vaults.remote(me(request), vaultId(request)); });
+    vault.delete("/remote", async (request, reply) => { await vaults.turnRemoteOff(me(request), vaultId(request)); return reply.code(204).send(); });
+  }, { prefix: "/vaults/:vault" });
+
+  api.get("/status", async (request) => {
+    if (!userOf(request).admin) throw new VaultError("PERMISSION_DENIED", "Only an administrator can see how the server is doing.");
+    const backup = accounts.fact("backup");
+    return { version: VERSION, started: new Date(Date.now() - process.uptime() * 1000).toISOString(), backup: backup && JSON.parse(backup) as LastBackup, users: accounts.users().filter((u) => !u.disabled).length,
+      ...await vaults.health(me(request)) };
   });
 
   api.register(async (vault) => {

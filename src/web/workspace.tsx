@@ -1,20 +1,21 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { Site, Theme } from "./app.tsx";
-import { ApiError, api, messageOf, query, signedOut, type Listing, type VaultEvent, type VaultInfo } from "./api.ts";
+import { ApiError, api, messageOf, query, signedOut, vaultLabel, type Listing, type VaultEvent, type VaultInfo } from "./api.ts";
 import { useDrag, type Drag } from "./drag.ts";
 import { isPicture } from "./files.ts";
 import { ItemDialogs, brokenBy, examine, move, type ItemDialog } from "./items.tsx";
 import { NotePage, type Mode } from "./note.tsx";
-import { Outside, Settings, TrashPage, type Held } from "./pages.tsx";
-import { ancestors, fileUrl, folderUrl, isInside, join, nameOf, navigate, noteUrl, parentOf, title, type Route } from "./paths.ts";
+import { Outside, TrashPage, type Held } from "./pages.tsx";
+import { Settings } from "./settings.tsx";
+import { ancestors, fileUrl, folderUrl, isInside, join, nameOf, navigate, noteUrl, parentOf, settingsUrl, title, type Route } from "./paths.ts";
 import { Search } from "./search.tsx";
-import { NoteSession, draftKeys } from "./session.ts";
+import { NoteSession, draftKeys, draftPaths, moveDrafts, watchDrafts } from "./session.ts";
 import { Tree, type Item } from "./tree.tsx";
 import { Dialog, Icon, IconButton, Link, Menu, count, useMedia, useStored, type MenuAt } from "./ui.tsx";
 
 type VaultRoute = Extract<Route, { vault: string }>;
 
-export function Workspace({ site, vault, route: anyRoute }: { site: Site; vault: VaultInfo; route: Route }) {
+export function Workspace({ site, vault, route: anyRoute, notice, noticed }: { site: Site; vault: VaultInfo; route: Route; /** Something to say once. */ notice: string; noticed: () => void }) {
   const route = anyRoute as VaultRoute;
   const canEdit = vault.access === "edit";
   const phone = useMedia("(max-width: 759px)");
@@ -37,6 +38,9 @@ export function Workspace({ site, vault, route: anyRoute }: { site: Site; vault:
   const [held, setHeld] = useState<Held[]>([]);
   const [missing, setMissing] = useState(false);
   const [tick, setTick] = useState(0);
+  const drafts = useSyncExternalStore(watchDrafts, () => draftPaths(site.user.id, vault.id).sort().join("\n")).split("\n").filter(Boolean);
+  const latestSite = useRef(site);
+  latestSite.current = site;
   const toastTimer = useRef(0);
 
   const say = useCallback((text: string, action?: { label: string; go: () => void }) => {
@@ -44,6 +48,8 @@ export function Workspace({ site, vault, route: anyRoute }: { site: Site; vault:
     setToast({ text, action });
     toastTimer.current = window.setTimeout(() => setToast(null), action ? 8_000 : 4_000);
   }, []);
+
+  useEffect(() => { if (notice) { say(notice); noticed(); } }, [notice]);
 
   // What event handlers need to see as it is now.
   const now = useRef({ route, session, open, listings });
@@ -93,7 +99,7 @@ export function Workspace({ site, vault, route: anyRoute }: { site: Site; vault:
     const old = now.current.session;
     if (route.page === "note" && old?.path === route.path) return; // it moved, and the address followed
     if (old) closeSession(old);
-    const next = route.page === "note" ? new NoteSession(vault.id, site.user.id, route.path) : null;
+    const next = route.page === "note" ? new NoteSession(vault.id, site.user.id, route.path, () => latestSite.current.user.saving) : null;
     now.current.session = next;
     setSession(next);
     void next?.load();
@@ -116,7 +122,8 @@ export function Workspace({ site, vault, route: anyRoute }: { site: Site; vault:
     const moved = (p: string) => to + p.slice(from.length);
     remember((old) => new Set([...old].map((p) => (isInside(p, from) ? moved(p) : p))));
     if (s && isInside(s.path, from)) { s.moveTo(moved(s.path)); navigate(noteUrl(vault.id, s.path), { replace: true }); }
-    else if (at.page === "folder" && isInside(at.path, from)) navigate(folderUrl(vault.id, moved(at.path)), { replace: true });
+    moveDrafts(site.user.id, vault.id, from, to);
+    if (!(s && isInside(s.path, to)) && at.page === "folder" && isInside(at.path, from)) navigate(folderUrl(vault.id, moved(at.path)), { replace: true });
   }, [vault.id, remember]);
 
   // Live changes. Everything on screen is checked after connecting, because earlier notices are not repeated.
@@ -132,7 +139,7 @@ export function Workspace({ site, vault, route: anyRoute }: { site: Site; vault:
       source.onopen = () => { refresh(); void now.current.session?.check(); };
       source.onerror = () => {
         if (source?.readyState !== EventSource.CLOSED || stopped) return; // otherwise the browser tries again itself
-        again = window.setTimeout(() => { api("GET", "/session").catch(() => {}); connect(); }, 5_000);
+        again = window.setTimeout(() => { void latestSite.current.reload(); connect(); }, 5_000); // access to the vault may have ended
       };
       source.addEventListener("change", (message) => {
         const event = JSON.parse((message as MessageEvent<string>).data) as VaultEvent;
@@ -148,22 +155,28 @@ export function Workspace({ site, vault, route: anyRoute }: { site: Site; vault:
   }, [vault.id]);
 
   useEffect(() => {
-    const leave = (event: BeforeUnloadEvent) => { const s = now.current.session; if (s?.unsaved) { void s.save(); event.preventDefault(); } };
+    const leave = (event: BeforeUnloadEvent) => { const s = now.current.session; if (!s) return; if (s.leaving()) event.preventDefault(); void s.rest(); };
     // A file dropped beside the editor would otherwise replace the app with that file.
     const stray = (event: DragEvent) => { if (event.dataTransfer?.types.includes("Files") && !event.defaultPrevented) { event.preventDefault(); if (event.type === "dragover") event.dataTransfer.dropEffect = (event.target as Element).closest?.(".cm-editor") ? "copy" : "none"; } };
-    const hide = () => { if (document.hidden) void now.current.session?.save(); };
+    const hide = () => { if (document.hidden) void now.current.session?.rest(); };
     const keys = (event: KeyboardEvent) => {
       if (!(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey || document.querySelector("dialog[open]")) return;
       if (event.key === "k") { event.preventDefault(); setSearching(true); }
       if (event.key === "e" && now.current.session) { event.preventDefault(); setMode(latestMode.current === "read" ? writing.current : "read"); }
-      if (event.key === "s") event.preventDefault();
+      if (event.key === "s") { event.preventDefault(); void now.current.session?.save(); }
     };
     addEventListener("beforeunload", leave); document.addEventListener("visibilitychange", hide); addEventListener("keydown", keys); addEventListener("dragover", stray); addEventListener("drop", stray);
     return () => { removeEventListener("beforeunload", leave); document.removeEventListener("visibilitychange", hide); removeEventListener("keydown", keys); removeEventListener("dragover", stray); removeEventListener("drop", stray); };
   }, []);
 
-  const settle = async (item: Item) => {
+  const settle = async (item: Item, losing = false) => {
     const s = now.current.session;
+    if (site.user.saving === "manual") await s?.rest(); // a move takes the draft along
+    if (losing || site.user.saving === "manual") {
+      const [draft] = losing ? draftPaths(site.user.id, vault.id).filter((p) => isInside(p, item.path) && !(site.user.saving === "auto" && p === s?.path)) : [];
+      if (draft) throw new ApiError("UNSAVED", `“${title(draft)}” has edits that are not saved. Open it, and save or discard them first.`);
+      if (site.user.saving === "manual") return;
+    }
     if (s?.loaded && isInside(s.path, item.path) && !(await s.save())) throw new ApiError("UNSAVED", "The open note has edits that are not saved yet. Settle that first.");
   };
   /** Moves a dropped item at once, unless there is something to decide first. */
@@ -182,7 +195,7 @@ export function Workspace({ site, vault, route: anyRoute }: { site: Site; vault:
   const drag = useDrag(canEdit, (item, folder) => void dropInto(item, folder));
   const duplicate = async (item: Item) => {
     try {
-      await settle(item);
+      await settle(item, true);
       const { content } = await api<{ content: string }>("GET", `/vaults/${vault.id}/notes${query({ path: item.path })}`);
       for (let n = 1; ; n++) {
         const to = join(parentOf(item.path), `${title(item.path)} copy${n > 1 ? ` ${n}` : ""}.md`);
@@ -197,9 +210,9 @@ export function Workspace({ site, vault, route: anyRoute }: { site: Site; vault:
     signedOut.dispatchEvent(new Event("signed-out"));
   };
   const askSignOut = async () => {
-    await now.current.session?.save();
-    const drafts = draftKeys(site.user.id).length;
-    drafts ? setLeaving(drafts) : void signOut(false);
+    await now.current.session?.rest();
+    const left = draftKeys(site.user.id).length;
+    left ? setLeaving(left) : void signOut(false);
   };
 
   const itemMenu = (item: Item, from: HTMLElement) => {
@@ -211,10 +224,10 @@ export function Workspace({ site, vault, route: anyRoute }: { site: Site; vault:
       : [...(canEdit ? [...change, ...(item.kind === "note" ? [{ label: "Duplicate", go: () => void duplicate(item) }] : [])] : []), copyPath, ...(canEdit ? [trash] : [])] });
   };
   const vaultMenu = (from: HTMLElement) => setMenu({ from, items: [
-    ...site.vaults.map((v) => ({ label: v.name, checked: v.id === vault.id, go: () => navigate(folderUrl(v.id, "")) })),
+    ...site.vaults.map((v) => ({ label: vaultLabel(v), checked: v.id === vault.id, go: () => navigate(folderUrl(v.id, "")) })),
     { label: "Add a vault", separated: true, go: () => navigate("/new") },
     { label: "Trash", separated: true, go: () => navigate(`/trash/${vault.id}`) },
-    { label: "Settings", go: () => navigate(`/settings/${vault.id}`) },
+    { label: "Settings", go: () => navigate(settingsUrl(vault.id)) },
     { label: "Sign out", go: () => void askSignOut() },
   ] });
   const themeMenu = (from: HTMLElement) => setMenu({ from, items: ([["system", "Same as this device"], ["light", "Light"], ["dark", "Dark"]] as [Theme, string][])
@@ -231,7 +244,7 @@ export function Workspace({ site, vault, route: anyRoute }: { site: Site; vault:
         {canEdit && <><IconButton icon="newNote" label="New document" onClick={newNote} /><IconButton icon="newFolder" label="New folder" onClick={newFolder} /></>}
         {phone ? <IconButton icon="close" label="Close files" onClick={() => setDrawer(false)} /> : <IconButton icon="side" label="Hide files" onClick={() => setSide("hidden")} />}
       </div>
-      <Tree vault={vault.id} listings={listings} open={open} toggle={toggle} current={current} onMenu={itemMenu} phone={phone} drag={drag} />
+      <Tree vault={vault.id} listings={listings} open={open} toggle={toggle} current={current} onMenu={itemMenu} phone={phone} drag={drag} drafts={drafts} />
     </>
   );
   const crumbs = path ? path.split("/") : [];
@@ -262,12 +275,12 @@ export function Workspace({ site, vault, route: anyRoute }: { site: Site; vault:
             </nav>
           </div>}
           {held.length > 0 && route.page !== "outside" && <div className="banner"><span>{count(held.length, "change")} made outside Branchmark {held.length === 1 ? "needs" : "need"} your decision.</span><Link href={`/outside/${vault.id}`}>Review</Link></div>}
-          {route.page === "note" && session && session.path === route.path && <NotePage key={session.path} vault={vault.id} userId={site.user.id} session={session} canEdit={canEdit} phone={phone} tick={tick} mode={mode} setMode={setMode} say={say}
+          {route.page === "note" && session && session.path === route.path && <NotePage key={session.path} vault={vault.id} userId={site.user.id} session={session} canEdit={canEdit} phone={phone} tick={tick} mode={mode} setMode={setMode} say={say} saving={site.user.saving}
             onMenu={(from) => itemMenu({ path: session.path, kind: "note" }, from)} />}
           {route.page === "folder" && <FolderPage key={route.path} vault={vault} path={route.path} listing={listings.get(route.path)} missing={missing} canEdit={canEdit} newNote={newNote} newFolder={newFolder} onMenu={itemMenu} drag={drag} />}
           {route.page === "trash" && <TrashPage vault={vault} canEdit={canEdit} tick={tick} say={say} />}
           {route.page === "outside" && <Outside vault={vault} held={held} reload={loadHeld} say={say} />}
-          {route.page === "settings" && <Settings site={site} say={say} signOut={() => void askSignOut()} />}
+          {route.page === "settings" && <Settings site={site} vault={vault} section={route.section} say={say} signOut={() => void askSignOut()} />}
         </main>
       </div>
       {phone && drawer && <Dialog title="Files" onClose={() => setDrawer(false)}><div className="drawer">{files}</div></Dialog>}
@@ -283,7 +296,7 @@ export function Workspace({ site, vault, route: anyRoute }: { site: Site; vault:
           say("Moved to the trash.", { label: "Undo", go: () => void api("POST", `/vaults/${vault.id}/trash/restore`, { id }).then(() => { reload(); say("Restored."); }, (e) => say(messageOf(e))) });
         }} />}
       {leaving > 0 && <Dialog title="Some text is not saved" onClose={() => setLeaving(0)}>
-        <p>{count(leaving, "note has", "notes have")} edits that could not be saved. They are kept in this browser, where anyone who uses it could read them.</p>
+        <p>{count(leaving, "note has", "notes have")} edits that are not saved. They are kept in this browser, where anyone who uses it could read them.</p>
         <div className="buttons"><button type="button" className="button" onClick={() => setLeaving(0)}>Stay</button><button type="button" className="button danger" onClick={() => void signOut(true)}>Delete them and sign out</button><button type="button" className="button primary" onClick={() => void signOut(false)}>Keep them and sign out</button></div>
       </Dialog>}
       {toast && <div className="toast" role="status"><span>{toast.text}</span>{toast.action && <button type="button" onClick={() => { toast.action!.go(); }}>{toast.action.label}</button>}</div>}

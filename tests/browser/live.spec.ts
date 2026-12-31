@@ -1,7 +1,7 @@
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import type { Locator, Page } from "@playwright/test";
-import { editor, expect, show, test, type App, type Vault } from "./app.ts";
+import { editor, expect, show, test, type App, type Vault, save } from "./app.ts";
 
 const png = () => Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAoAAAAKCAIAAAACUFjqAAAAEklEQVR4nGNgYPiPB41KY0MAWbVjndlE7zQAAAAASUVORK5CYII=", "base64");
 const LONG = ["---", "title: Long", "custom: {a: [1, 2]}", "---", "", "# Long note", "", "<!-- a comment -->", "", "- one", "    - two spaces  ", "\t- a tab", "  * star", "1) paren", "", "%%custom%% ==mark== [[Wiki Link|shown]] ^block-id", "", "> [!note]- Callout", "> text", "",
@@ -53,6 +53,7 @@ test("T03: typing Markdown shows it finished, and the cursor brings the marks ba
   await page.keyboard.press("Enter");
   await page.keyboard.type("second");
   const text = "# Title\nSome **bold** and *slanted* text.\n\n- [ ] first\n- [ ] second";
+  await save(page);
   await expect.poll(() => app.disk("Test.md")).toBe(text);
   await expect(page.locator(".lp-h1")).toHaveText("Title");
   expect(await seen(line(page, "bold"))).toBe("Some bold and slanted text.");
@@ -81,10 +82,12 @@ test("T03: typing Markdown shows it finished, and the cursor brings the marks ba
   await page.locator(".lp-h1").click();
   // A task is ticked with the mouse or the keyboard.
   await page.getByRole("checkbox").first().click();
+  await save(page);
   await expect.poll(() => app.disk("Test.md")).toBe(text.replace("[ ] first", "[x] first"));
   await line(page, "second").click();
   await page.keyboard.press("End");
   await page.keyboard.press("ControlOrMeta+Enter");
+  await save(page);
   await expect.poll(() => app.disk("Test.md")).toBe(text.replaceAll("[ ]", "[x]"));
 });
 
@@ -97,11 +100,13 @@ test("tables, diagrams and properties open for editing with the mouse and the ar
   // The first click lands where the pointer is. Nothing opens under it and moves the text away.
   await line(page, "between").click();
   await page.keyboard.type("+");
+  await save(page);
   await expect.poll(() => app.disk("Test.md")).toMatch(/\n\n(?=.*\+)[betwn+]+\n\n```/);
   expect(app.disk("Test.md").replace("+", "")).toBe(text);
   await page.keyboard.press("Backspace");
   await page.getByRole("cell", { name: "two" }).click();
   await page.keyboard.type("!");
+  await save(page);
   await expect.poll(() => app.disk("Test.md")).toBe(text.replace("two", "two!"));
   await line(page, "above").click();
   await expect(page.getByRole("cell", { name: "two!" })).toBeVisible();
@@ -183,6 +188,7 @@ test("T04: diagrams are drawn, a broken one says so, and none can run or load an
   await page.locator(".cm-content").focus();
   await page.keyboard.press("ControlOrMeta+End");
   await page.keyboard.type("still saves");
+  await save(page);
   await expect.poll(() => app.disk("Test.md")).toMatch(/The end\nstill saves$/);
 });
 
@@ -214,6 +220,7 @@ test("pictures: paste, drop and choose files, shown at once and kept in the vaul
   await page.keyboard.type(" ");
   await give(page, "paste", [{ name: "image.png", type: "image/png", data: png().toString("base64") }]);
   await expect(page.locator(".lp-picture img")).toBeVisible();
+  await save(page);
   await expect.poll(() => app.disk("Projects/Pictures.md")).toBe(`Start ${link}\n\nEnd\n`);
   expect(readFileSync(join(app.folder, `_attachments/${pasted}.png`))).toEqual(png());
   await expect.poll(() => page.locator(".lp-picture img").evaluate((i) => (i as HTMLImageElement).naturalWidth)).toBe(10);
@@ -228,8 +235,13 @@ test("pictures: paste, drop and choose files, shown at once and kept in the vaul
   await expect(page.locator(".uploading")).toHaveCount(0);
 
   await page.locator("input[type=file]").setInputFiles([{ name: "My plan (1).pdf", mimeType: "application/pdf", buffer: Buffer.from("%PDF-1.7") }, { name: `${pasted}.png`, mimeType: "image/png", buffer: Buffer.concat([png(), Buffer.from("x")]) }]);
+  await expect(editor(page)).toContainText("My plan (1).pdf");
+  await expect(page.locator(".uploading")).toHaveCount(0);
+  await save(page);
   await expect.poll(() => app.disk("Projects/Pictures.md")).toBe(`Start ${link}\n\nEnd words[My plan (1).pdf](../_attachments/My%20plan%20%281%29.pdf)\n${link.replace(".png", "%202.png")}\n`);
   await give(page, "drop", [{ name: "drop.png", type: "image/png", data: png().toString("base64") }]);
+  await expect(page.locator(".lp-picture img")).toHaveCount(3);
+  await save(page);
   await expect.poll(() => app.disk("Projects/Pictures.md")).toContain("(../_attachments/drop.png)");
   await show(page, "Read");
   await expect(page.locator("article img")).toHaveCount(3);
@@ -268,6 +280,7 @@ test("composing text, as for Japanese, is not cut short by the drawing", async (
   for (const text of ["に", "にほ", "にほん"]) await cdp.send("Input.imeSetComposition", { text, selectionStart: text.length, selectionEnd: text.length });
   await cdp.send("Input.insertText", { text: "日本" });
   await page.keyboard.type(" *ok*");
+  await save(page);
   await expect.poll(() => app.disk("Test.md")).toBe("**bold** x日本 *ok*\n");
   await page.keyboard.press("Home");
   await expect(page.locator(".lp-em")).toHaveText("ok");
@@ -290,5 +303,6 @@ test("a very long note stays quick to type in", async ({ app, page, vault }) => 
   });
   console.log("typing in 1 MB, ms per key: middle", Math.round(times[7]!), "slowest", Math.round(times.at(-1)!));
   expect(times[7]!).toBeLessThan(200);
+  await save(page);
   await expect.poll(() => app.disk("Big.md").includes("code`.xxxxxxxxxxxxxxx\n"), { timeout: 15_000 }).toBe(true);
 });

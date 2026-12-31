@@ -143,7 +143,7 @@ describe("first-run setup", () => {
     const server = await makeServer();
     const setup = (payload: object, extra = {}) => server.app.inject({ method: "POST", url: "/api/setup", headers: { ...headers, ...extra }, payload });
     const needed = async () => (await server.app.inject({ url: "/api/setup", headers })).json();
-    expect(await needed()).toEqual({ needed: true, code: false });
+    expect(await needed()).toEqual({ needed: true, code: false, provider: null });
     expect((await setup({ username: "andy", password: "short" })).statusCode).toBe(400);
     expect((await setup({ username: "andy", password: PASSWORD }, { origin: "https://evil.example" })).statusCode).toBe(403);
     const both = await Promise.all([setup({ username: "andy", password: PASSWORD }), setup({ username: "eve", password: PASSWORD })]);

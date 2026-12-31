@@ -9,6 +9,15 @@ services:
     ports: !override ["127.0.0.1:${HTTPS_PORT}:443"]
     networks:
       default: { ipv4_address: "${PROXY_ADDRESS}" }
+  # A Git server on SSH, for the copy of a vault.
+  git-host:
+    build:
+      context: .
+      dockerfile_inline: |
+        FROM alpine:3.22
+        RUN apk add --no-cache git openssh-server && ssh-keygen -A && adduser -D -s /usr/bin/git-shell git && passwd -u git; \
+          mkdir /home/git/.ssh && touch /home/git/.ssh/authorized_keys && git init -q --bare /home/git/notes.git && chown -R git /home/git && chmod 700 /home/git/.ssh
+        CMD ["/usr/sbin/sshd", "-D", "-e", "-o", "PasswordAuthentication=no"]
 networks:
   default:
     ipam: { config: [{ subnet: "${SUBNET}" }] }

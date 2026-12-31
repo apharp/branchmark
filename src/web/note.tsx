@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { addFile, messageOf } from "./api.ts";
+import { addFile, messageOf, type Saving } from "./api.ts";
 import { HEADING, LIST, addLink, makeEditor, startLines, wrap, type Editor } from "./editor.ts";
 import { linkTo } from "./files.ts";
 import { headings, namedBy } from "./headings.ts";
@@ -8,14 +8,14 @@ import { destination, folderUrl, navigate, parentOf, title, useHash } from "./pa
 import { Reader } from "./reader.tsx";
 import { lineDiff, type NoteSession } from "./session.ts";
 import { insertFiles } from "./uploads.ts";
-import { Diff, Icon, IconButton, Link, useStored } from "./ui.tsx";
+import { Dialog, Diff, Form, Icon, IconButton, Link, useStored } from "./ui.tsx";
 
 export type Mode = "live" | "source" | "read";
 type Panel = "" | "outline" | "history";
 const STATUS = { loading: "Opening", saved: "Saved", editing: "Editing", saving: "Saving", waiting: "Waiting for another program’s change to be recorded", offline: "Not saved: the server cannot be reached. Trying again", conflict: "Not saved: two versions", gone: "Not saved: the note is gone", failed: "Not saved" };
 
-export function NotePage({ vault, userId, session, canEdit, phone, tick, mode: wanted, setMode, onMenu, say }: {
-  vault: string; userId: string; session: NoteSession; canEdit: boolean; phone: boolean; tick: number; mode: Mode; setMode: (mode: Mode) => void; onMenu: (from: HTMLElement) => void; say: (text: string) => void;
+export function NotePage({ vault, userId, session, canEdit, phone, tick, mode: wanted, setMode, onMenu, say, saving }: {
+  vault: string; userId: string; session: NoteSession; canEdit: boolean; phone: boolean; tick: number; mode: Mode; setMode: (mode: Mode) => void; onMenu: (from: HTMLElement) => void; say: (text: string) => void; saving: Saving;
 }) {
   // Live preview is for writing, so without edit access the finished view takes its place.
   const mode = wanted === "live" && !canEdit ? "read" : wanted;
@@ -33,6 +33,7 @@ export function NotePage({ vault, userId, session, canEdit, phone, tick, mode: w
   const view = editor?.view;
   const shownMode = useRef(mode);
   const [copied, setCopied] = useState(false);
+  const [discarding, setDiscarding] = useState(false);
 
   const add = async (file: File) => {
     try {
@@ -134,7 +135,10 @@ export function NotePage({ vault, userId, session, canEdit, phone, tick, mode: w
       <div className="note-main">
         <div className="bar">
           {!phone && tools}
-          <span role="status" className={`status ${session.status}`}>{canEdit || session.status !== "saved" ? <><span className="dot" />{STATUS[session.status]}{session.message && `: ${session.message}`}</> : "You can only read this vault"}</span>
+          <span role="status" className={`status ${session.status}`}>{canEdit || session.status !== "saved" ? <><span className="dot" />{session.status === "editing" && saving === "manual" ? "Not saved yet" : STATUS[session.status]}{session.message && `: ${session.message}`}</> : "You can only read this vault"}</span>
+          {canEdit && session.unsaved && ["editing", "offline", "failed"].includes(session.status) && <div className="buttons">
+            {saving === "manual" && <button type="button" className="button small" onClick={() => setDiscarding(true)}>Discard</button>}
+            <button type="button" className="button primary small" onMouseDown={(e) => e.preventDefault() /* the cursor stays in the note */} onClick={() => void session.save()}>Save</button></div>}
           <div className="segments" role="group" aria-label="View">
             {canEdit && <button type="button" aria-pressed={mode === "live"} onClick={() => setMode("live")}>Live</button>}
             <button type="button" aria-pressed={mode === "source"} onClick={() => setMode("source")}>Source</button>
@@ -172,6 +176,9 @@ export function NotePage({ vault, userId, session, canEdit, phone, tick, mode: w
         </div>
         {phone && tools}
       </div>
+      {discarding && <Dialog title="Discard your edits?" onClose={() => setDiscarding(false)}>
+        <Form submit="Discard" danger cancel={() => setDiscarding(false)} action={async () => { await session.discard(); setDiscarding(false); }}><p>The note goes back to its last saved version. Text you typed since then is lost.</p></Form>
+      </Dialog>}
       {panel === "outline" && (
         <aside className="aside" aria-label="Outline">
           <header><h2>Outline</h2><IconButton icon="close" label="Close outline" onClick={() => setPanel("")} /></header>

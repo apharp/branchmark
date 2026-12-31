@@ -1,12 +1,16 @@
 import { ChangeSet, Text } from "@codemirror/state";
 import { Chunk, diff } from "@codemirror/merge";
-import { ApiError, api, messageOf, query } from "./api.ts";
+import { ApiError, api, messageOf, query, type Saving } from "./api.ts";
 
 export type Status = "loading" | "saved" | "editing" | "saving" | "waiting" | "offline" | "conflict" | "gone" | "failed";
 interface Loaded { revision: string; content: string }
 interface Draft { revision: string; changes: unknown; text: string }
 
-const AUTOSAVE_MS = 3_000;
+/** Every save is a commit, so saving waits for a pause in typing, but never longer than the limit. */
+const PAUSE_MS = 60_000;
+const LIMIT_MS = 10 * 60_000;
+/** For text left over from last time. */
+const SOON_MS = 3_000;
 const RETRY_MS = 5_000;
 /** Splits like CodeMirror and the server do, so positions agree whatever the line endings are. */
 const toText = (content: string) => Text.of(content.split(/\r\n?|\n/));
@@ -24,7 +28,25 @@ export function lineDiff(a: Text, b: Text): string {
   return Chunk.build(a, b, { scanLimit: 2_000 }).map((c) => `@@\n${lines(a, "-", c.fromA, c.toA)}${lines(b, "+", c.fromB, c.toB)}`).join("");
 }
 
+/** Tells the sidebar when a note gets or loses a draft. */
+const draftsChanged = new EventTarget();
+const announce = () => draftsChanged.dispatchEvent(new Event("changed"));
+export function watchDrafts(listener: () => void) {
+  draftsChanged.addEventListener("changed", listener); window.addEventListener("storage", listener); // the latter is other tabs
+  return () => { draftsChanged.removeEventListener("changed", listener); window.removeEventListener("storage", listener); };
+}
 export const draftKeys = (userId: string) => Object.keys(localStorage).filter((key) => key.startsWith(`${PREFIX}${userId}:`));
+/** Paths of the notes in a vault with text that only this browser has. */
+export const draftPaths = (userId: string, vault: string) => draftKeys(userId).map((key) => key.slice(`${PREFIX}${userId}:`.length)).filter((k) => k.startsWith(`${vault}:`)).map((k) => k.slice(vault.length + 1));
+/** Keeps drafts with their notes when an item moves. */
+export function moveDrafts(userId: string, vault: string, from: string, to: string) {
+  for (const path of draftPaths(userId, vault)) {
+    if (path !== from && !path.startsWith(`${from}/`)) continue;
+    const [old, next] = [`${PREFIX}${userId}:${vault}:${path}`, `${PREFIX}${userId}:${vault}:${to}${path.slice(from.length)}`];
+    try { if (localStorage.getItem(next) === null) { localStorage.setItem(next, localStorage.getItem(old)!); localStorage.removeItem(old); } } catch { /* no room; it stays under the old name */ }
+  }
+  announce();
+}
 
 /**
  * One open note: its text, what is not saved yet, and saving it. Only the edits travel, never the whole note,
@@ -55,10 +77,14 @@ export class NoteSession {
   #draftTimer = 0;
   #drafted = false;
   #closed = false;
+  /** When the oldest edit that is not saved was made. */
+  #since = 0;
+  #saving: () => Saving;
   #version = 0;
   #listeners = new Set<() => void>();
 
-  constructor(vault: string, userId: string, path: string) {
+  constructor(vault: string, userId: string, path: string, saving: () => Saving) {
+    this.#saving = saving;
     this.#url = `/vaults/${vault}/notes`;
     this.#owner = `${PREFIX}${userId}:${vault}:`;
     this.path = path;
@@ -91,7 +117,7 @@ export class NoteSession {
         this.#pending = this.#restore(draft, mine);
         this.doc = mine;
         this.#set("editing");
-        this.#schedule(AUTOSAVE_MS);
+        this.#autosave(SOON_MS);
       } else {
         this.theirs = { revision: found.revision, doc: this.doc };
         this.#pending = changeBetween(this.doc, mine);
@@ -99,6 +125,13 @@ export class NoteSession {
         this.#set("conflict");
       }
     } catch (error) {
+      const draft = error instanceof ApiError && error.code === "NOT_FOUND" ? this.#readDraft() : null;
+      if (draft) { // the note went away, but its unsaved text is still here
+        this.doc = toText(draft.text);
+        this.#revision = draft.revision;
+        this.#pending = changeBetween(Text.empty, this.doc);
+        this.loaded = this.#drafted = true;
+      }
       if (error instanceof ApiError && error.code === "NOT_FOUND") this.#set("gone");
       else this.#set("failed", messageOf(error));
     }
@@ -118,15 +151,42 @@ export class NoteSession {
   edit(changes: ChangeSet) {
     this.doc = changes.apply(this.doc);
     this.#pending = this.#pending ? this.#pending.compose(changes) : changes;
+    this.#since ||= Date.now();
     if (!this.#draftTimer) this.#draftTimer = window.setTimeout(() => this.#writeDraft(), 300);
     if (this.status === "conflict" || this.status === "gone") return this.#set(this.status);
     this.#set(this.#running ? "saving" : "editing");
-    this.#schedule(AUTOSAVE_MS);
+    this.#autosave();
   }
 
   #schedule(ms: number) {
     clearTimeout(this.#timer);
     if (!this.#closed) this.#timer = window.setTimeout(() => void this.save(false), ms);
+  }
+
+  /** Saves after a pause, or never when the person saves by hand. */
+  #autosave(pause = PAUSE_MS) {
+    clearTimeout(this.#timer);
+    if (this.#saving() === "auto") this.#schedule(Math.min(pause, Math.max(0, this.#since + LIMIT_MS - Date.now())));
+  }
+
+  /** The person turned to something else. Saves, or keeps a draft when they save by hand. */
+  async rest() { if (this.#saving() === "auto") await this.save(); else this.#writeDraft(); }
+
+  /** Whether closing the page now could lose text, or leave some unsaved without the person expecting it. */
+  leaving(): boolean {
+    if (!this.#pending) return false;
+    const kept = this.#writeDraft();
+    return !kept || (this.#saving() === "auto" && !["editing", "saving"].includes(this.status));
+  }
+
+  /** Goes back to the saved version. */
+  async discard() {
+    while (this.#running) await this.#running;
+    const found = await this.#fetch();
+    this.#revision = found.revision;
+    this.theirs = this.#pending = this.#unsure = null;
+    this.#show(toText(found.content));
+    this.#settle();
   }
 
   /** Saves what was typed. Resolves to whether all of it is on the server. Autosave leaves text typed meanwhile for next time. */
@@ -144,6 +204,7 @@ export class NoteSession {
   async #send(sent: ChangeSet) {
     const doc = this.doc;
     this.#pending = null;
+    this.#since = 0;
     this.#set("saving");
     try {
       const saved = await api<{ revision: string }>("PATCH", this.#url, { path: this.path, expected: this.#revision, changes: sent.toJSON() });
@@ -170,7 +231,7 @@ export class NoteSession {
 
   /** After the server and this session agree on a revision. */
   #settle() {
-    if (this.#pending) { this.#writeDraft(); this.#set("editing"); this.#schedule(AUTOSAVE_MS); }
+    if (this.#pending) { this.#since ||= Date.now(); this.#writeDraft(); this.#set("editing"); this.#autosave(); }
     else { this.#dropDraft(); this.#set("saved"); }
   }
 
@@ -250,15 +311,16 @@ export class NoteSession {
   moveTo(path: string) {
     this.#dropDraft();
     this.path = path;
-    if (this.#pending) this.#writeDraft();
+    this.#writeDraft();
     this.#version++;
   }
 
-  /** Saves what is left and stops. Text that cannot be saved stays in this browser until the note is opened again. */
+  /** Saves what is left and stops. Text that is not saved stays in this browser until the note is opened again. False if that was not the person's choice. */
   async close(): Promise<boolean> {
-    this.#writeDraft();
+    const kept = this.#writeDraft();
     this.#closed = true;
     this.onReplace = () => {};
+    if (kept && this.#saving() === "manual") { clearTimeout(this.#timer); return true; }
     const saved = await this.save();
     clearTimeout(this.#timer);
     return saved;
@@ -267,19 +329,23 @@ export class NoteSession {
   #readDraft(): Draft | null {
     try { return JSON.parse(localStorage.getItem(this.#owner + this.path) ?? "null") as Draft | null; } catch { return null; }
   }
-  #writeDraft() {
+  /** Returns false when there was something to keep, but no room for it. */
+  #writeDraft(): boolean {
     clearTimeout(this.#draftTimer);
     this.#draftTimer = 0;
-    if (!this.#pending) return;
+    if (!this.#pending) return true;
     try {
       localStorage.setItem(this.#owner + this.path, JSON.stringify({ revision: this.#revision, changes: this.#pending.toJSON(), text: this.doc.toString() } satisfies Draft));
-      this.#drafted = true;
-    } catch { /* no room; leaving the page still warns */ }
+      if (!this.#drafted) { this.#drafted = true; announce(); }
+      return true;
+    } catch { return false; /* leaving the page still warns */ }
   }
   #dropDraft() {
     clearTimeout(this.#draftTimer);
     this.#draftTimer = 0;
-    if (this.#drafted) localStorage.removeItem(this.#owner + this.path);
+    if (!this.#drafted) return;
+    localStorage.removeItem(this.#owner + this.path);
     this.#drafted = false;
+    announce();
   }
 }

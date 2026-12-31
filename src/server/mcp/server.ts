@@ -1,7 +1,6 @@
 import { toNodeHandler } from "@modelcontextprotocol/node";
 import { McpServer, createMcpHandler, type AuthInfo } from "@modelcontextprotocol/server";
 import type { FastifyInstance } from "fastify";
-import { readFileSync } from "node:fs";
 import { z } from "zod";
 import type { Accounts, Grant } from "../auth/accounts.ts";
 import { applyBounded, outlineBounded } from "../edits/bounded.ts";
@@ -9,9 +8,9 @@ import type { Operation } from "../edits/operations.ts";
 import { findSection } from "../edits/sections.ts";
 import { VaultError, publicError } from "../errors.ts";
 import { editNote, readText } from "../notes.ts";
+import { VERSION } from "../version.ts";
 import type { ReadableVault, Vaults } from "../vault/vaults.ts";
 
-const { version: VERSION } = JSON.parse(readFileSync(new URL("../../../package.json", import.meta.url), "utf8")) as { version: string };
 /** The most note text one call returns, in characters. */
 const MAX_TEXT = 40_000;
 const MAX_DIFF = 10_000;

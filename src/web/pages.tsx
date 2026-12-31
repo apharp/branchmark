@@ -2,9 +2,9 @@ import { useEffect, useState, type ReactNode } from "react";
 import type { Site } from "./app.tsx";
 import { api, messageOf, query, type VaultInfo } from "./api.ts";
 import { folderUrl, navigate, noteUrl, parentOf } from "./paths.ts";
-import { Dialog, Field, Form, Icon, ago, count } from "./ui.tsx";
+import { Icon, ago, count } from "./ui.tsx";
 
-const Page = ({ title, intro, children }: { title: string; intro: string; children: ReactNode }) => (
+export const Page = ({ title, intro, children }: { title: string; intro: string; children: ReactNode }) => (
   <div className="scroll"><div className="page"><h1>{title}</h1><p className="muted">{intro}</p>{children}</div></div>
 );
 
@@ -69,59 +69,6 @@ export function Outside({ vault, held, reload, say }: { vault: VaultInfo; held: 
           </section>
         );
       })}
-    </Page>
-  );
-}
-
-interface Token { id: string; name: string; vaultId: string; access: "read" | "edit" }
-
-export function Settings({ site, say, signOut }: { site: Site; say: (text: string) => void; signOut: () => void }) {
-  const [tokens, setTokens] = useState<Token[]>([]);
-  const [adding, setAdding] = useState(false);
-  const [made, setMade] = useState("");
-  const [removing, setRemoving] = useState<Token | null>(null);
-  const [name, setName] = useState("");
-  const [vaultId, setVaultId] = useState(site.vaults[0]!.id);
-  const [access, setAccess] = useState<Token["access"]>("read");
-  const [error, setError] = useState("");
-  const load = () => api<{ tokens: Token[] }>("GET", "/tokens").then((r) => setTokens(r.tokens), (e) => setError(messageOf(e)));
-  useEffect(() => { void load(); }, []);
-  const readOnly = site.vaults.find((v) => v.id === vaultId)?.access !== "edit";
-  return (
-    <Page title="Settings" intro={`Signed in as ${site.user.username}.`}>
-      <section className="group"><h2>Vaults</h2>
-        <ul className="lines">{site.vaults.map((v) => <li key={v.id}><Icon name="folder" /><div><strong>{v.name}</strong><small>{v.access === "edit" ? "Read and edit" : "Read only"}</small></div><button type="button" className="button" onClick={() => navigate(folderUrl(v.id, ""))}>Open</button></li>)}</ul>
-        <div className="buttons"><button type="button" className="button" onClick={() => navigate("/new")}>Add a vault</button></div>
-      </section>
-      <section className="group"><h2>AI access</h2>
-        <p className="muted">An API token lets one AI app use one vault. Connect the app to <code>{location.origin}/mcp</code> and give it the token.</p>
-        {error && <p className="error">{error}</p>}
-        <ul className="lines">{tokens.map((t) => <li key={t.id}><div><strong>{t.name}</strong><small>{site.vaults.find((v) => v.id === t.vaultId)?.name ?? "A vault you can no longer open"}, {t.access === "edit" ? "can read and edit" : "can only read"}</small></div><button type="button" className="button" onClick={() => setRemoving(t)}>Revoke</button></li>)}</ul>
-        <div className="buttons"><button type="button" className="button" onClick={() => { setName(""); setAccess("read"); setMade(""); setAdding(true); }}>New API token</button></div>
-      </section>
-      <section className="group"><h2>Account</h2><div className="buttons"><button type="button" className="button" onClick={signOut}>Sign out</button></div></section>
-
-      {adding && <Dialog title="New API token" onClose={() => setAdding(false)}>
-        {made ? <>
-          <p>Copy it now. It is not shown again.</p>
-          <code className="secret">{made}</code>
-          <div className="buttons"><button type="button" className="button" onClick={() => setAdding(false)}>Done</button><button type="button" className="button primary" onClick={() => void navigator.clipboard.writeText(made).then(() => say("Token copied."))}>Copy</button></div>
-        </> : <Form submit="Create token" cancel={() => setAdding(false)} disabled={!name.trim()} action={async () => {
-          setMade((await api<{ token: string }>("POST", "/tokens", { vaultId, name, access: readOnly ? "read" : access })).token);
-          await load();
-        }}>
-          <Field label="Which app is it for?" value={name} onChange={(e) => setName(e.target.value)} placeholder="Claude Code" autoFocus required maxLength={100} hint="Its edits appear in the history under this name." />
-          <label className="field"><span>Vault</span><select value={vaultId} onChange={(e) => setVaultId(e.target.value)}>{site.vaults.map((v) => <option key={v.id} value={v.id}>{v.name}</option>)}</select></label>
-          <fieldset className="options"><legend>What may it do?</legend>
-            <label><input type="radio" name="access" checked={access === "read" || readOnly} onChange={() => setAccess("read")} /><span><strong>Read and search</strong></span></label>
-            <label><input type="radio" name="access" checked={access === "edit" && !readOnly} disabled={readOnly} onChange={() => setAccess("edit")} /><span><strong>Read, create and edit</strong><span>Every edit is in the history and can be undone.</span></span></label></fieldset>
-        </Form>}
-      </Dialog>}
-      {removing && <Dialog title={`Revoke “${removing.name}”?`} onClose={() => setRemoving(null)}>
-        <Form submit="Revoke" danger cancel={() => setRemoving(null)} action={async () => { await api("DELETE", `/tokens/${removing.id}`); setRemoving(null); await load(); say("Revoked."); }}>
-          <p>The app using it loses access at once. This cannot be undone, but you can make a new token.</p>
-        </Form>
-      </Dialog>}
     </Page>
   );
 }

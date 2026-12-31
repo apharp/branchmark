@@ -2,7 +2,7 @@
 
 A self-hosted Markdown workspace. Notes stay ordinary files in ordinary folders, every save is a Git commit, and AI clients can read and edit them through MCP.
 
-**Status:** version 1. It has first-run setup, opening existing notes, browsing, live preview editing, Mermaid diagrams, pictures and attachments, search, trash, history, backup and restore. AI clients can read and make small edits through MCP.
+**Status:** version 2.0. It has browsing, live preview editing, Mermaid diagrams, pictures and attachments, search, trash, history, several users, shared vaults, sign-in through an OpenID Connect provider, copies to a private Git repository, backup and restore. AI clients can read and make small edits through MCP.
 
 ## Run
 
@@ -13,7 +13,7 @@ You need Docker and an HTTPS address. To try it on one computer, use `BASE_URL=h
 3. Open the address in a browser and create your account. Unless the address is on localhost, it asks for the setup code that `docker compose logs branchmark` shows.
 4. Start an empty vault, or open a folder of notes from the notes folder. The app shows what is in it first, and works on a copy unless you say otherwise.
 
-[docs/running.md](docs/running.md) covers the HTTPS proxy, AI apps, backup and restore, upgrades, recovery and known limits.
+[docs/running.md](docs/running.md) covers the HTTPS proxy, AI apps, users and sharing, single sign-on, Git copies, backup and restore, upgrades, recovery and known limits.
 
 ## Develop
 
@@ -35,8 +35,8 @@ Tests create temporary vaults and never touch your notes.
 
 | Path | Purpose |
 | --- | --- |
-| `src/server/auth/` | Users, passwords, vault access, API tokens |
-| `src/server/vault/` | Creating and opening vaults, saving, folders, moving, trash, history, crash recovery, path checks |
+| `src/server/auth/` | Users, passwords, single sign-on, vault access, API tokens |
+| `src/server/vault/` | Creating and opening vaults, saving, folders, moving, trash, history, crash recovery, path checks. `remote.ts` sends copies to another Git server |
 | `src/server/git/` | Locked-down Git commands |
 | `src/server/edits/` | Applying browser and AI edits to original bytes |
 | `src/server/search/` | Full-text search |

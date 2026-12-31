@@ -4,6 +4,8 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { createApp } from "../../src/server/http/app.ts";
 import { Accounts } from "../../src/server/auth/accounts.ts";
+import type { OidcConfig } from "../../src/server/config.ts";
+import type { RemoteOptions } from "../../src/server/vault/remote.ts";
 import { Vaults } from "../../src/server/vault/vaults.ts";
 
 export const bytes = (s: string) => new TextEncoder().encode(s);
@@ -28,7 +30,7 @@ export function makeVault(files: Record<string, string> = { "Projects/Story Bibl
 }
 
 /** An empty installation: accounts plus a place for vaults. */
-export function makeSite() {
+export function makeSite(remote: RemoteOptions = {}) {
   const base = mkdtempSync(join(tmpdir(), "branchmark-"));
   /** Where existing folders can be opened from. */
   const outside = join(base, "outside");
@@ -36,17 +38,30 @@ export function makeSite() {
   const root = join(base, "vaults");
   const state = join(base, "state");
   const accounts = new Accounts(state);
-  return { root, state, outside, accounts, vaults: new Vaults(accounts, root, state, [outside]) };
+  return { root, state, outside, accounts, vaults: new Vaults(accounts, root, state, [outside], remote) };
 }
 
 export const ORIGIN = "https://notes.example.com";
 export const PASSWORD = "correct horse battery";
 
 /** The whole server over an empty installation. Unexpected errors are collected, so tests can check there were none. */
-export async function makeServer(limits?: { all: number; signIn: number }, setupCode: string | null = null) {
-  const site = makeSite();
+export async function makeServer(limits?: { all: number; signIn: number }, setupCode: string | null = null, { oidc = null, remote }: { oidc?: OidcConfig | null; remote?: RemoteOptions } = {}) {
+  const site = makeSite(remote);
   const errors: unknown[] = [];
-  const app = await createApp({ origin: ORIGIN, hosts: ["notes.example.com", "127.0.0.1"], trustedProxies: [] }, site.accounts, site.vaults,
+  const app = await createApp({ origin: ORIGIN, hosts: ["notes.example.com", "127.0.0.1"], trustedProxies: [], oidc }, site.accounts, site.vaults,
     (_, error) => { errors.push(error); }, limits ?? { all: 100_000, signIn: 100_000 }, { setupCode });
   return { ...site, app, errors, close: async () => { await app.close(); await site.vaults.close(); site.accounts.close(); } };
+}
+
+/** Signs in like a browser. Returns its cookie and a way to call the web app's API. */
+export async function signIn({ app }: Awaited<ReturnType<typeof makeServer>>, username: string, password = PASSWORD) {
+  const headers = { host: "notes.example.com", origin: ORIGIN };
+  const reply = await app.inject({ method: "POST", url: "/api/session", headers, payload: { username, password } });
+  if (reply.statusCode !== 200) throw new Error(`${username} could not sign in: ${reply.body}`);
+  const cookie = String(reply.headers["set-cookie"]).split(";")[0]!;
+  const call = async (method: "GET" | "POST" | "PATCH" | "DELETE", url: string, body?: object) => {
+    const result = await app.inject({ method, url: `/api${url}`, headers: { ...headers, cookie }, ...(body && { payload: body }) });
+    return { status: result.statusCode, body: (result.body ? result.json() : null) as Record<string, any>, headers: result.headers };
+  };
+  return { cookie, call };
 }

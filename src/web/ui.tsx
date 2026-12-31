@@ -126,8 +126,8 @@ export function Menu({ items, from, onClose }: MenuAt & { onClose: () => void })
       if (e.key === "Escape" || e.key === "Tab") { e.preventDefault(); onClose(); from.focus(); }
       e.stopPropagation();
     }}>
-      {items.map((item) => (
-        <button key={item.label} type="button" role={item.checked === undefined ? "menuitem" : "menuitemradio"} aria-checked={item.checked}
+      {items.map((item, i) => (
+        <button key={i} type="button" role={item.checked === undefined ? "menuitem" : "menuitemradio"} aria-checked={item.checked}
           className={`${item.danger ? "danger-text" : ""} ${item.separated ? "separated" : ""} ${item.checked ? "checked" : ""}`} onClick={() => { onClose(); item.go(); }}>{item.label}</button>
       ))}
     </div>

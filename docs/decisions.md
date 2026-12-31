@@ -13,7 +13,7 @@ Interface mock-up: https://claude.ai/artifact/NgLF3NMiLR2pnqGkdcLp1E
 | 3 | Every Git command ignores attributes, hooks and outside configuration. Repositories with unknown settings are refused. | Low-level Git commands can still run content filters. |
 | 4 | Trashing a folder moves files Git does not track to `/state/trash`. | Git cannot restore them. |
 | 5 | `replace_section` refuses to drop child sections unless `include_subsections` is true. | One careless edit could erase them. |
-| 6 | Autosave waits 3 seconds, still one commit per save. History groups saves by session. *Proposed; Andy has not confirmed the interval.* | 800 ms makes history hard to read. |
+| 6 | Each user chooses. Automatic saves after a minute without typing, on leaving a note, and at least every 10 minutes. Manual saves only when asked, and keeps a marked draft in the browser. Ctrl or Cmd+S always saves. One commit per save. | Andy's choice for version 2. Fewer history entries. |
 | 7 | MCP uses SDK v2 with per-request, stateless serving. | The 2026-07-28 specification retired the `initialize` handshake. The same endpoint still serves older clients. |
 | 8 | Version 1's MCP server accepts app-issued API tokens only and has five tools: list, search, read, create, edit. Web login is covered by 10. | Andy's choice, December 30, 2026. Hosted AI apps can come later through a bridge. |
 | 9 | Development happens in a local Git repository. GitHub is optional later. | Andy's choice, December 30, 2026. |
@@ -33,6 +33,12 @@ Interface mock-up: https://claude.ai/artifact/NgLF3NMiLR2pnqGkdcLp1E
 
 | 22 | A backup is a folder of plain copies: each vault with its `.git`, its trash and unfinished changes, and the account database. It replaces the Git bundle in the plan. *Proposed.* | A bundle leaves out files Git does not track, empty folders and unfinished changes. Plain copies can be read without Branchmark. |
 | 23 | Restore works only into empty folders, and puts vaults that were opened in place inside the vault folder. *Proposed.* | It can never replace notes. |
+| 24 | Vaults are shared whole, for reading or editing. Only the owner shares, renames, removes, or sets up a Git copy. Administrators manage accounts and see each vault's owner and state, not its name or notes. *Details proposed.* | Andy asked for private and shared vaults with permissions. One Git history cannot hide a folder. |
+| 25 | Web sign-in through a provider is plain OpenID Connect, not tied to Pocket ID. A person connects it from Settings after signing in with a password, which keeps working. Accounts are never made or matched by email. *Details proposed.* | Andy wants OAuth in general. Matching by email would let whoever controls the provider's addresses take an account. |
+| 26 | Each vault can push to one private repository over SSH, with a deploy key of its own made on the server. It checks that the repository is private and empty, never forces, and never pulls. | Andy relies on Git for safekeeping. A key for one repository opens nothing else. |
+| 27 | New API tokens last 90 days unless another time is chosen, and show when they were last used. *Proposed.* | A forgotten token stops by itself. |
+| 28 | Removing a vault hides it and keeps its files. Its owner can put it back. *Proposed.* | Removing must never lose notes. |
+| 29 | Nightly backups are not built. | Andy runs this in Docker with a Git copy. The backup command stays. |
 
 ## How backup works
 
@@ -95,6 +101,16 @@ Interface mock-up: https://claude.ai/artifact/NgLF3NMiLR2pnqGkdcLp1E
 - Files are served with a policy that stops anything in them from running, because an SVG opened on its own is a page. Only pictures open in the browser. The rest download.
 - Files that other programs put in the vault are shown, but like other files that are not notes, they are not committed on their own.
 - `FILE_TYPES` in `src/server/vault/files.ts` and the lists in `src/web/files.ts` must agree. A test checks it.
+
+## Results from version 2.0
+
+| Question | Result |
+| --- | --- |
+| Does everything still pass on the image? | Yes: the suite as an ordinary user and as root, the browser tests, HTTPS, backup and restore, and a full disk. |
+| Does the Git copy work over real SSH? | Yes, from the hardened container to an OpenSSH server in another container, as a user the image has no name for. |
+| Does single sign-on work? | Yes, against a test provider: connecting, signing in, and refusing accounts nobody connected. That one browser test does not run against the image. |
+| Does it still upgrade an older account database? | Yes, in tests. Going back needs a backup. |
+| Untested | A real Pocket ID server, and GitHub or Forgejo as the place for the copy. |
 
 ## Results from the release milestone
 

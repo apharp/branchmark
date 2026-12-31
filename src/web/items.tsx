@@ -10,8 +10,8 @@ interface Props {
   vault: string;
   dialog: ItemDialog;
   close: () => void;
-  /** Saves the open note if it is part of the item. Fails when that is not possible. */
-  settle: (item: Item) => Promise<void>;
+  /** Saves the open note if it is part of the item. Fails when that is not possible, or when text that is not saved would be lost. */
+  settle: (item: Item, losing?: boolean) => Promise<void>;
   created: (item: Item) => void;
   moved: (from: string, to: string) => void;
   trashed: (item: Item, id: string) => void;
@@ -57,10 +57,10 @@ export async function examine(vault: string, item: Item): Promise<About> {
   return item.kind === "file" ? { revision, notes: 0, others: [item.path] } : { revision, notes: 1, others: [] };
 }
 
-function useAbout({ vault, settle, item }: Inner & { item: Item }) {
+function useAbout({ vault, settle, item }: Inner & { item: Item }, losing = false) {
   const [about, setAbout] = useState<About | null>(null);
   const [error, setError] = useState("");
-  useEffect(() => { settle(item).then(() => examine(vault, item)).then(setAbout, (e) => setError(messageOf(e))); }, []);
+  useEffect(() => { settle(item, losing).then(() => examine(vault, item)).then(setAbout, (e) => setError(messageOf(e))); }, []);
   return { about, error };
 }
 
@@ -138,7 +138,7 @@ function Move(props: Inner & { item: Item; start?: string }) {
 
 function Trash(props: Inner & { item: Item }) {
   const { vault, item, close, trashed } = props;
-  const { about, error } = useAbout(props);
+  const { about, error } = useAbout(props, true);
   return (
     <Dialog title={`Move “${shown(item)}” to the trash?`} onClose={close}>
       <Form submit="Move to trash" danger cancel={close} disabled={!about} action={async () => {

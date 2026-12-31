@@ -8,7 +8,7 @@ import { backUp, restoreBackup, type Report } from "./backup.ts";
 const USAGE = `Usage: node src/server/admin.ts <command>
   users                    List users
   add-user <username>      Add a user. Asks for a password
-  set-password <username>  Set a new password and sign the user out everywhere
+  set-password <username>  Set a new password, sign the user out everywhere and disconnect single sign-on
   disable <username>       Block sign-in and API tokens
   enable <username>        Undo disable
   backup <folder> [keep]   Copy all vaults, their history and the accounts into a new folder inside it.
@@ -70,8 +70,8 @@ async function run([command, username, ...rest]: string[]) {
     }
     const user = accounts.users().find((u) => u.username === username!.normalize("NFKC").trim().toLowerCase());
     if (!user) throw new Error("There is no such user.");
-    if (command === "set-password") await accounts.setPassword(user.id, await askPassword());
-    else accounts.setDisabled(user.id, command === "disable");
+    if (command === "set-password") await accounts.setPassword(user.id, await askPassword(), { reset: true });
+    else accounts.setDisabled(user.id, command === "disable", { force: true });
     console.log("Done.");
   } finally { accounts.close(); }
 }

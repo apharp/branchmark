@@ -12,7 +12,7 @@ const MIN_GIT = [2, 41] as const; // first version with --attr-source
 const SAFE_CONFIG =
   /^(core\.(repositoryformatversion|filemode|bare|logallrefupdates|ignorecase|precomposeunicode|symlinks|autocrlf|eol|safecrlf)|user\.(name|email)|init\.defaultbranch|gc\.auto|remote\..+\.(url|fetch)|branch\..+\.(remote|merge))$/;
 
-export interface RunOptions { input?: Uint8Array | string; env?: Record<string, string>; okCodes?: number[] }
+export interface RunOptions { input?: Uint8Array | string; env?: Record<string, string>; okCodes?: number[]; signal?: AbortSignal }
 
 /** A tracked file. Mode 160000 is a nested repository, not a file. */
 export interface GitFile { path: string; mode: string; blob: string }
@@ -22,7 +22,7 @@ export class Git {
   constructor(root: string) { this.root = root; }
 
   /** Fixed arguments, no shell, no inherited Git environment, no hooks, no attributes. */
-  async raw(args: string[], { input, env = {}, okCodes = [0] }: RunOptions = {}) {
+  async raw(args: string[], { input, env = {}, okCodes = [0], signal }: RunOptions = {}) {
     const inherited = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("GIT_")));
     const child = spawn("git", [
       `--attr-source=${EMPTY_TREE}`,
@@ -37,7 +37,7 @@ export class Git {
       "-c", "commit.gpgSign=false",
       ...args,
     ], {
-      cwd: this.root,
+      cwd: this.root, ...(signal && { signal }),
       env: { ...inherited, LC_ALL: "C", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: devNull,
         GIT_TERMINAL_PROMPT: "0", GIT_DIR: join(this.root, ".git"), GIT_WORK_TREE: this.root, ...env },
     });

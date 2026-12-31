@@ -2,6 +2,7 @@ import rateLimit from "@fastify/rate-limit";
 import Fastify, { type FastifyInstance } from "fastify";
 import { hostHeaderValidation } from "@modelcontextprotocol/fastify";
 import type { Accounts } from "../auth/accounts.ts";
+import { Oidc } from "../auth/oidc.ts";
 import type { Config } from "../config.ts";
 import { VaultError, publicError, type ErrorCode } from "../errors.ts";
 import { registerMcp } from "../mcp/server.ts";
@@ -21,7 +22,7 @@ export interface Limits { /** Requests per minute from one address. */ all: numb
 export type Report = (message: string, error: unknown) => void;
 
 /** The whole web server: sign-in, the web app's API and MCP. */
-export async function createApp(config: Pick<Config, "origin" | "hosts" | "trustedProxies">, accounts: Accounts, vaults: Vaults,
+export async function createApp(config: Pick<Config, "origin" | "hosts" | "trustedProxies"> & Partial<Pick<Config, "oidc">>, accounts: Accounts, vaults: Vaults,
   report: Report, limits: Limits = { all: 1200, signIn: 10 },
   { web = null, setupCode = null }: { /** The built web app's folder. */ web?: string | null; /** Asked for when the first user is created. */ setupCode?: string | null } = {}): Promise<FastifyInstance> {
   const app = Fastify({ bodyLimit: MAX_BODY, requestTimeout: 300_000, trustProxy: config.trustedProxies.length ? config.trustedProxies : false });
@@ -42,7 +43,7 @@ export async function createApp(config: Pick<Config, "origin" | "hosts" | "trust
   app.setErrorHandler((error: Error & { statusCode?: number }, request, reply) => {
     if (error instanceof VaultError) {
       const status = STATUS[error.code];
-      if (status >= 500) report(`${request.method} ${request.routeOptions.url}`, error);
+      if (status >= 500 || error.details.cause) report(`${request.method} ${request.routeOptions.url}`, error);
       return reply.code(status).send({ error: publicError(error) });
     }
     // Fastify's own refusals: bad JSON, too large, too many requests.
@@ -61,7 +62,7 @@ export async function createApp(config: Pick<Config, "origin" | "hosts" | "trust
   });
   registerMcp(app, accounts, vaults, (error) => report("MCP", error));
   await app.register(async (api) => {
-    registerSignIn(api, config.origin, accounts, limits.signIn, setupCode);
+    registerSignIn(api, config.origin, accounts, limits.signIn, setupCode, config.oidc ? new Oidc(config.oidc, config.origin) : null, report);
     registerVaultRoutes(api, accounts, vaults);
   }, { prefix: "/api" });
   return app;

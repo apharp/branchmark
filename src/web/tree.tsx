@@ -1,16 +1,16 @@
 import { useMemo, useRef, useState, type KeyboardEvent } from "react";
 import type { Listing } from "./api.ts";
 import type { Drag } from "./drag.ts";
-import { ancestors, folderUrl, join, nameOf, navigate, noteUrl, parentOf, title } from "./paths.ts";
+import { ancestors, folderUrl, isInside, join, nameOf, navigate, noteUrl, parentOf, title } from "./paths.ts";
 import { Icon } from "./ui.tsx";
 
 export interface Item { path: string; kind: "folder" | "note" | /** A picture or another attachment. */ "file" }
 interface Row extends Item { depth: number; open: boolean }
 
 /** The folder tree. The arrow turns a folder open or shut; its name goes there. Follows the usual keys for trees. */
-export function Tree({ vault, listings, open, toggle, current, onMenu, phone, drag }: {
+export function Tree({ vault, listings, open, toggle, current, onMenu, phone, drag, drafts }: {
   vault: string; listings: Map<string, Listing>; open: Set<string>; toggle: (path: string, open: boolean) => void;
-  current: Item | null; onMenu: (item: Item, from: HTMLElement) => void; phone: boolean; drag: Drag;
+  current: Item | null; onMenu: (item: Item, from: HTMLElement) => void; phone: boolean; drag: Drag; /** Notes with text that is not saved. */ drafts: string[];
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const rows = useMemo(() => {
@@ -59,6 +59,8 @@ export function Tree({ vault, listings, open, toggle, current, onMenu, phone, dr
     <div ref={ref} role="tree" aria-label="Files" className="tree" {...drag.target("")}>
       {rows.map((row, i) => {
         const here = current !== null && key(row) === key(current);
+        // A closed folder answers for the notes inside it.
+        const unsaved = drafts.some((d) => (row.kind === "note" ? d === row.path : !row.open && isInside(d, row.path)));
         const name = row.kind === "folder" ? nameOf(row.path) : title(row.path);
         return (
           <div key={key(row)} {...drag.source({ path: row.path, kind: row.kind })} {...(row.kind === "folder" ? drag.target(row.path, () => { if (!row.open) toggle(row.path, true); }) : drag.target(parentOf(row.path)))} role="treeitem" aria-level={row.depth + 1} aria-expanded={row.kind === "folder" ? row.open : undefined} aria-selected={here} aria-label={name}
@@ -67,7 +69,7 @@ export function Tree({ vault, listings, open, toggle, current, onMenu, phone, dr
             onKeyDown={(e) => onKeyDown(e, row, i)} onFocus={() => setFocus(key(row))} onContextMenu={(e) => { e.preventDefault(); onMenu(row, e.currentTarget); }}>
             {Array.from({ length: row.depth }, (_, d) => <span key={d} className="guide" style={{ left: d * step + (phone ? 20 : 12) }} />)}
             {row.kind === "folder" && <button type="button" tabIndex={-1} className="chevron" aria-label={`${row.open ? "Close" : "Open"} ${name}`} onClick={() => toggle(row.path, !row.open)}><Icon name="chevron" size={14} /></button>}
-            <button type="button" tabIndex={-1} className="name" title={name} onClick={() => go(row)}><Icon name={row.kind} size={16} /><span>{name}</span></button>
+            <button type="button" tabIndex={-1} className="name" title={name} onClick={() => go(row)}><Icon name={row.kind} size={16} /><span>{name}</span>{unsaved && <span className="unsaved" role="img" aria-label="Not saved" title="Not saved" />}</button>
             <button type="button" tabIndex={-1} className="dots" aria-label={`Actions for ${name}`} onClick={(e) => onMenu(row, e.currentTarget)}><Icon name="dots" size={16} /></button>
           </div>
         );

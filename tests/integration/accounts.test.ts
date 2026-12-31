@@ -40,7 +40,7 @@ describe("users", () => {
     expect(await accounts.checkPassword("nobody", PASSWORD)).toBeNull();
     await expect(accounts.createUser("andy", PASSWORD)).rejects.toEqual(code("ALREADY_EXISTS"));
     await expect(accounts.createUser("../andy", PASSWORD)).rejects.toEqual(code("INVALID_INPUT"));
-    accounts.setDisabled(user.id, true);
+    accounts.setDisabled(user.id, true, { force: true });
     expect(await accounts.checkPassword("andy", PASSWORD)).toBeNull();
     accounts.setDisabled(user.id, false);
     await accounts.setPassword(user.id, "a different password");

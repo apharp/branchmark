@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { access, constants, lstat, mkdir, readdir, rm } from "node:fs/promises";
+import { access, constants, lstat, mkdir, readdir, rm, statfs } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
 import { cleanName, type Access, type Accounts, type Grant, type VaultInfo } from "../auth/accounts.ts";
 import { VaultError } from "../errors.ts";
@@ -7,6 +7,7 @@ import { Git } from "../git/git.ts";
 import { SearchIndex, type SearchRequest } from "../search/index.ts";
 import { copyInto, overlaps, preview, refused, type Preview } from "./adopt.ts";
 import { isHidden, isNote, locate } from "./paths.ts";
+import { Remotes, type RemoteOptions, type RemoteStatus } from "./remote.ts";
 import { Vault } from "./vault.ts";
 
 /** Who is asking: a signed-in user, or an API token's grant. Pass a grant whole, so its own limits apply. */
@@ -24,6 +25,10 @@ const PROGRAM = resolve(import.meta.dirname, "../../..");
 /** How often to see whether a vault's history needs packing. */
 const PACK_MS = 60 * 60 * 1000;
 
+/** What an administrator may know about a vault. The names of other people's vaults are left out. */
+export interface VaultHealth { id: string; name: string | null; ownerName: string; problem: string | null; /** Outside changes that need a person. */ held: number; remote: { pushedAt: string | null; error: string | null; current: boolean } | null }
+export interface Disk { free: number; total: number }
+
 interface Opened { vault: Vault; index: SearchIndex }
 
 /** Creates and opens vaults. The only way for a request to reach a Vault, so access is always checked. */
@@ -36,13 +41,15 @@ export class Vaults {
   #closed = false;
   #openFrom: string[];
   #adopting: Promise<unknown> = Promise.resolve();
+  #remotes: Remotes;
 
   /** Existing folders can only be opened from below `openFrom`. */
-  constructor(accounts: Accounts, root: string, state: string, openFrom: string[] = []) {
+  constructor(accounts: Accounts, root: string, state: string, openFrom: string[] = [], remote: RemoteOptions = {}) {
     this.#openFrom = openFrom;
     this.#accounts = accounts;
     this.#root = root;
     this.#state = state;
+    this.#remotes = new Remotes(accounts, state, remote);
   }
 
   /** Makes an empty private vault in a new folder named after it. Never reuses an existing folder. */
@@ -58,7 +65,7 @@ export class Vaults {
       await rm(path, { recursive: true, force: true }); // made above, so it holds no notes
       throw error;
     }
-    return { id, name: clean, folder, ownerId, access: "edit" };
+    return this.#accounts.vaultFor(ownerId, id);
   }
 
   async #newFolder(name: string, id: string) {
@@ -121,7 +128,7 @@ export class Vaults {
         await rm(state, { recursive: true, force: true });
         throw error;
       }
-      return { id, name: clean, folder, ownerId: userId, access: "edit" as const };
+      return this.#accounts.vaultFor(userId, id);
     });
     this.#adopting = run.catch(() => {});
     return run;
@@ -148,13 +155,13 @@ export class Vaults {
     for (const own of [this.#root, this.#state, PROGRAM])
       if (await overlaps(path, own)) throw new VaultError("PRECONDITION_FAILED", "Branchmark keeps its own files there. Choose the folder that holds just your notes.");
     for (const { folder } of this.#accounts.allVaults())
-      if (await overlaps(path, resolve(this.#root, folder))) throw new VaultError("ALREADY_EXISTS", "That folder is already a vault, or shares files with one.");
+      if (await overlaps(path, resolve(this.#root, folder))) throw new VaultError("ALREADY_EXISTS", "That folder is already a vault, or shares files with one. If it was removed from Branchmark, put it back in Settings.");
     return path;
   }
 
   /** Opens every vault, so interrupted changes are finished and outside changes are noticed before anyone asks. */
   async openAll(report: (vaultId: string, error: unknown) => void) {
-    for (const { id, folder } of this.#accounts.allVaults()) await this.#opened(id, folder).catch((error) => report(id, error));
+    for (const { id, folder, removed } of this.#accounts.allVaults()) if (!removed) await this.#opened(id, folder).catch((error) => report(id, error));
   }
 
   /** Fails when the vault folder or the account database cannot be used. */
@@ -166,7 +173,67 @@ export class Vaults {
   /** Waits for running changes, then closes every search index. */
   async close() {
     this.#closed = true;
+    await this.#remotes.close();
     for (const opened of this.#open.values()) await opened.then(async ({ vault, index }) => { await vault.idle(); await index.close(); }, () => {});
+  }
+
+  /** Takes a vault out of the app. Its folder and everything Branchmark keeps about it stay on the disk. */
+  async remove(ownerId: string, vaultId: string) {
+    this.#accounts.removeVault(ownerId, vaultId);
+    const opened = this.#open.get(vaultId);
+    this.#open.delete(vaultId);
+    await opened?.then(async ({ vault, index }) => { await vault.idle(); await index.close(); }, () => {});
+  }
+
+  async putBack(ownerId: string, vaultId: string): Promise<VaultInfo> {
+    const found = this.#accounts.removedVaults(ownerId).find((v) => v.id === vaultId);
+    if (!found) throw new VaultError("NOT_FOUND", "There is no such removed vault.");
+    if (!(await lstat(join(resolve(this.#root, found.folder), ".git")).catch(() => null))) throw new VaultError("NOT_FOUND", "The folder of that vault is no longer on the server.");
+    this.#accounts.putVaultBack(ownerId, vaultId);
+    await this.#opened(vaultId, found.folder);
+    return this.#accounts.vaultFor(ownerId, vaultId);
+  }
+
+  async #owned(ownerId: string, vaultId: string) {
+    const { id, folder } = this.#accounts.ownedVault(ownerId, vaultId);
+    return { id, git: (await this.#opened(id, folder)).vault.git };
+  }
+
+  async remote(ownerId: string, vaultId: string): Promise<RemoteStatus> { const { id, git } = await this.#owned(ownerId, vaultId); return this.#remotes.status(id, git); }
+  async makeRemoteKey(ownerId: string, vaultId: string) { return this.#remotes.makeKey((await this.#owned(ownerId, vaultId)).id); }
+  /** Starts the first copy, which may take a while, without waiting for it. */
+  async turnRemoteOn(ownerId: string, vaultId: string, address: string) {
+    const { id, git } = await this.#owned(ownerId, vaultId);
+    await this.#remotes.turnOn(id, git, address);
+    this.#remotes.push(id, git).catch(() => {}); // shown with the status, and tried again
+  }
+  async pushRemote(ownerId: string, vaultId: string) { const { id, git } = await this.#owned(ownerId, vaultId); await this.#remotes.push(id, git); }
+  async turnRemoteOff(ownerId: string, vaultId: string) { await this.#remotes.turnOff((await this.#owned(ownerId, vaultId)).id); }
+
+  /** Keeps every copy elsewhere up to date. Returns a function that stops it. */
+  watchRemotes(report: (vaultId: string, error: unknown) => void = () => {}, everyMs?: number) {
+    return this.#remotes.watch(async () => (await Promise.all([...this.#open].map(async ([id, o]) => o.then(({ vault }) => ({ id, git: vault.git }), () => null)))).filter((v) => v !== null), report, everyMs);
+  }
+
+  /** How every vault is doing, for an administrator. */
+  async health(userId: string): Promise<{ vaults: VaultHealth[]; disk: { vaults: Disk; state: Disk } }> {
+    const mine = new Set(this.#accounts.vaultsFor(userId).map((v) => v.id));
+    const vaults: VaultHealth[] = [];
+    for (const { id, name, folder, ownerName, removed } of this.#accounts.allVaults()) {
+      if (removed) continue;
+      const about = { id, name: mine.has(id) ? name : null, ownerName };
+      const sent = this.#accounts.remote(id);
+      try {
+        const { vault } = await this.#opened(id, folder);
+        const { held } = await vault.listOutside();
+        const current = sent !== null && sent.pushed === await vault.git.text(["rev-parse", "HEAD"]);
+        vaults.push({ ...about, problem: null, held: held.length, remote: sent && { pushedAt: sent.pushedAt, error: sent.error, current } });
+      } catch (error) {
+        vaults.push({ ...about, problem: error instanceof VaultError ? error.message : "It could not be opened. The server's log says why.", held: 0, remote: sent && { pushedAt: sent.pushedAt, error: sent.error, current: false } });
+      }
+    }
+    const disk = async (path: string) => { const { bavail, blocks, bsize } = await statfs(path); return { free: bavail * bsize, total: blocks * bsize }; };
+    return { vaults, disk: { vaults: await disk(this.#root), state: await disk(this.#state) } };
   }
 
   async search(caller: Caller, vaultId: string, request: SearchRequest) {

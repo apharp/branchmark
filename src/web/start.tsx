@@ -1,8 +1,8 @@
 import { useEffect, useState, type ReactNode } from "react";
 import type { Site } from "./app.tsx";
-import { api, messageOf, query, type VaultInfo } from "./api.ts";
+import { api, messageOf, query, signedOut, type VaultInfo } from "./api.ts";
 import { folderUrl, join, navigate } from "./paths.ts";
-import { Field, Form, Icon, count } from "./ui.tsx";
+import { Field, Form, Icon, ago, count } from "./ui.tsx";
 
 const Page = ({ title, intro, children }: { title: string; intro?: string; children: ReactNode }) => (
   <main className="start">
@@ -31,11 +31,13 @@ export function Setup({ code: needsCode, done }: { code: boolean; done: () => Pr
   );
 }
 
-export function SignIn({ done }: { done: () => Promise<void> }) {
+export function SignIn({ done, provider, notice }: { done: () => Promise<void>; provider: string | null; notice: string }) {
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   return (
     <Page title="Sign in">
+      {notice && <p className="notice" role="status">{notice}</p>}
+      {provider && <Form submit={`Sign in with ${provider}`} action={async () => { location.assign((await api<{ url: string }>("POST", "/oidc/start")).url); }}><p className="muted">Or use your password below.</p></Form>}
       <Form submit="Sign in" action={async () => { await api("POST", "/session", { username, password }); await done(); }}>
         <Field label="Username" value={username} onChange={(e) => setUsername(e.target.value)} autoComplete="username" autoCapitalize="none" spellCheck={false} autoFocus required />
         <Field label="Password" type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="current-password" required />
@@ -48,6 +50,8 @@ export function NewVault({ site }: { site: Site }) {
   const first = !site.vaults.length;
   const [way, setWay] = useState<"" | "empty" | "existing">("");
   const [name, setName] = useState("Notes");
+  const [removed, setRemoved] = useState<Removed[]>([]);
+  useEffect(() => { api<{ vaults: Removed[] }>("GET", "/vaults/removed").then((r) => setRemoved(r.vaults), () => {}); }, []);
   const finish = async (made: VaultInfo) => { await site.reload(); navigate(folderUrl(made.id, "")); };
   if (way === "existing") return <OpenFolder back={() => setWay("")} finish={finish} />;
   return (
@@ -59,8 +63,25 @@ export function NewVault({ site }: { site: Site }) {
       {way === "empty" && <Form submit="Create vault" cancel={() => setWay("")} disabled={!name.trim()} action={async () => finish(await api<VaultInfo>("POST", "/vaults", { name }))}>
         <Field label="Name" value={name} onChange={(e) => setName(e.target.value)} autoFocus required maxLength={100} />
       </Form>}
+      {way === "" && <RemovedVaults list={removed} done={finish} />}
+      {first && way === "" && <button type="button" className="button" onClick={() => void api("DELETE", "/session").catch(() => {}).then(() => signedOut.dispatchEvent(new Event("signed-out")))}>Sign out</button>}
       {!first && way === "" && <button type="button" className="button" onClick={() => navigate("/")}>Back to your notes</button>}
     </Page>
+  );
+}
+
+export interface Removed { id: string; name: string; folder: string; removed: string }
+/** Vaults taken out of the app, whose folders are still on the server. */
+export function RemovedVaults({ list, done }: { list: Removed[]; done: (vault: VaultInfo) => Promise<void> }) {
+  const [error, setError] = useState("");
+  if (!list.length) return null;
+  return (
+    <section className="group"><h2>Removed vaults</h2>
+      <p className="muted">Their files are still on the server. Put one back to use it again, with the same people and tokens.</p>
+      {error && <p className="error" role="alert">{error}</p>}
+      <ul className="lines">{list.map((v) => <li key={v.id}><Icon name="folder" /><div><strong>{v.name}</strong><small>Removed {ago(v.removed).toLowerCase()}. Folder: {v.folder}</small></div>
+        <button type="button" className="button" aria-label={`Put back ${v.name}`} onClick={() => { setError(""); api<VaultInfo>("POST", `/vaults/removed/${v.id}`).then(done).catch((e) => setError(messageOf(e))); }}>Put back</button></li>)}</ul>
+    </section>
   );
 }
 

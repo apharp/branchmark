@@ -134,6 +134,16 @@ main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .lines strong { font-weight: 500; }
 .group { display: flex; flex-direction: column; gap: 10px; margin-top: 22px; }
 .group h2 { font-size: 22px; }
+.tabs { display: flex; flex-wrap: wrap; gap: 4px 20px; border-bottom: 1px solid var(--line); }
+.tabs a { padding: 8px 0; color: var(--mut); text-decoration: none; font-weight: 500; border-bottom: 2px solid transparent; margin-bottom: -1px; }
+.tabs [aria-current] { color: var(--ink); border-color: var(--acc); }
+.lines li > .buttons { flex: none; }
+.phone .lines li:has(> .buttons) { flex-wrap: wrap; }
+.lines select { height: 38px; padding: 0 8px; border: 1px solid var(--edge); border-radius: 6px; background: var(--bg); }
+.steps { margin: 0; padding-left: 22px; display: flex; flex-direction: column; gap: 14px; }
+.secret { display: block; user-select: all; }
+.button.small { min-height: 32px; padding: 0 12px; font-size: 14px; }
+.unsaved { flex: none !important; width: 8px; height: 8px; border-radius: 50%; background: var(--amb); margin-left: 6px; }
 
 .note { flex: 1; min-height: 0; display: flex; position: relative; }
 .note-main { flex: 1; min-width: 0; display: flex; flex-direction: column; }

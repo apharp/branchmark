@@ -22,7 +22,9 @@ const freePort = () => new Promise<number>((resolve) => { const s = createServer
 
 export interface Vault { id: string; api: (method: string, path: string, body?: object) => Promise<any> }
 
-export const test = base.extend<{ app: App; vault: Vault }>({
+export const test = base.extend<{ app: App; vault: Vault; serverEnv: Record<string, string> }>({
+  /** More settings for the server. */
+  serverEnv: [{}, { option: true }],
   /** No page may have an unexpected error. */
   page: async ({ page }, use) => {
     const errors: string[] = [];
@@ -31,7 +33,7 @@ export const test = base.extend<{ app: App; vault: Vault }>({
     expect(errors).toEqual([]);
   },
   /** A new server with sample notes in a folder that is not a vault yet. */
-  app: async ({}, use) => {
+  app: async ({ serverEnv }, use) => {
     const top = mkdtempSync(join(tmpdir(), "branchmark-"));
     const folder = join(top, "home", "Sample notes");
     const write = (path: string, text: string | Uint8Array) => { mkdirSync(dirname(join(folder, path)), { recursive: true }); writeFileSync(join(folder, path), text); };
@@ -43,8 +45,8 @@ export const test = base.extend<{ app: App; vault: Vault }>({
     const image = process.env.IMAGE;
     if (image) for (const own of ["vaults", "state"]) mkdirSync(join(top, own));
     const server = image ? spawn("docker", ["run", "--rm", "--init", "--read-only", "--tmpfs", "/tmp", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--user", `${process.getuid!()}:${process.getgid!()}`,
-      "-p", `127.0.0.1:${port}:8080`, "-v", `${top}/vaults:/vault`, "-v", `${top}/state:/state`, "-v", `${top}/home:/data/home`, "-e", "OPEN_FROM=/data/home", "-e", `BASE_URL=${url}`, image])
-      : spawn(process.execPath, ["src/server/main.ts"], { env: { ...process.env, VAULT_ROOT: join(top, "vaults"), STATE_ROOT: join(top, "state"), OPEN_FROM: join(top, "home"), BASE_URL: url, PORT: String(port), HOST: "127.0.0.1" } });
+      "-p", `127.0.0.1:${port}:8080`, "-v", `${top}/vaults:/vault`, "-v", `${top}/state:/state`, "-v", `${top}/home:/data/home`, "-e", "OPEN_FROM=/data/home", "-e", `BASE_URL=${url}`, ...Object.entries(serverEnv).flatMap(([k, v]) => ["-e", `${k}=${v}`]), image])
+      : spawn(process.execPath, ["src/server/main.ts"], { env: { ...process.env, ...serverEnv, VAULT_ROOT: join(top, "vaults"), STATE_ROOT: join(top, "state"), OPEN_FROM: join(top, "home"), BASE_URL: url, PORT: String(port), HOST: "127.0.0.1" } });
     let output = "";
     for (const stream of [server.stdout, server.stderr]) stream.on("data", (c) => { output += c; });
     await expect.poll(() => output, { timeout: 20_000 }).toContain("is running");
@@ -69,6 +71,8 @@ export const test = base.extend<{ app: App; vault: Vault }>({
 
 /** The editor's text box. */
 export const editor = (page: Page) => page.locator(".cm-content");
+/** Saves at once, from anywhere on the page. */
+export const save = (page: Page) => page.keyboard.press("ControlOrMeta+s");
 /** Changes how an open note is shown. */
 export const show = (page: Page, view: "Live" | "Source" | "Read") => page.getByRole("group", { name: "View" }).getByRole("button", { name: view, exact: true }).click();
 export { expect, PASSWORD };

@@ -25,6 +25,9 @@ interface Manifest {
 }
 export interface Report { folder: string; vaults: { name: string; notes: number }[]; /** What a person needs to know, in full sentences. */ problems: string[]; complete: boolean }
 
+/** What the status page says about the last backup. */
+export interface LastBackup { made: string; complete: boolean }
+
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
 /** Copies a folder exactly. Sockets and similar are left out, as are locks of other Git tools. */
@@ -92,8 +95,9 @@ export async function backUp({ vaults: root, state, to, keep }: { vaults: string
     const report: Report = { folder: final, vaults: [], problems: [], complete: true };
     const manifest: Manifest = { format: FORMAT, made: made.toISOString(), complete: true, digest: "", vaults: [] };
     const taken = new Set<string>();
-    for (const { id, name, folder } of accounts.allVaults()) {
+    for (const { id, name, folder, removed } of accounts.allVaults()) {
       const source = resolve(root, folder);
+      if (removed && !existsSync(source)) continue; // removed in the app, and then deleted on purpose
       const own = join(state, "vaults", id);
       let place = basename(source);
       if (taken.has(place.toLowerCase())) place = `${place}-${id.slice(0, 8)}`;
@@ -126,6 +130,7 @@ export async function backUp({ vaults: root, state, to, keep }: { vaults: string
     await writeFile(join(part, "backup.json"), JSON.stringify(manifest, null, 2), { mode: 0o600 });
     await promisify(execFile)("sync"); // everything is on the disk before the backup gets its real name
     await rename(part, final);
+    accounts.setFact("backup", JSON.stringify({ made: manifest.made, complete: report.complete } satisfies LastBackup));
     if (keep && report.complete) await prune(to, keep);
     return report;
   } catch (error) {

@@ -28,6 +28,7 @@ async function start() {
   const app = await createApp(config, accounts, vaults, report, undefined, { web, setupCode });
   await vaults.openAll((id, error) => report(`Vault ${id} could not be opened`, error));
   const stopWatching = vaults.watch(undefined, (id, error) => report(`Outside changes in vault ${id} could not be recorded`, error));
+  const stopSending = vaults.watchRemotes((id, error) => report(`The copy of vault ${id} could not be sent`, error));
   await app.listen({ host: config.host, port: config.port });
   console.log(`Branchmark is running at ${config.origin}`);
   if (!web) console.log("The web app is not built. Run: npm run build");
@@ -38,6 +39,7 @@ async function start() {
     if (stopping) return;
     stopping = true;
     stopWatching();
+    stopSending();
     await app.close();
     await vaults.close();
     accounts.close();

@@ -27,7 +27,7 @@ notes.example.com {
 
 ### AI apps
 
-Create an API token under Settings. It opens one vault, for reading only or for editing, and is shown once.
+Create an API token under Settings, AI access. It opens one vault, for reading only or for editing, and is shown once. It stops working after 90 days unless you choose otherwise, and Settings shows when it was last used.
 
 - Address: `https://notes.example.com/mcp`
 - Header: `Authorization: Bearer <token>`
@@ -36,9 +36,43 @@ In Claude Code: `claude mcp add --transport http branchmark https://notes.exampl
 
 An AI with an editing token can change any note in that vault. Every change is in History and can be undone. Changing your password does not stop tokens. Revoke them under Settings.
 
-### Users
+### Users and sharing
 
-`docker compose exec branchmark node src/server/admin.ts` lists the commands: `users`, `add-user`, `set-password`, `disable` and `enable`.
+Administrators add people under Settings, Users, and can reset a password or switch an account off there. Everyone changes their own password under Settings, Account.
+
+- Each vault has one owner. The owner shares it under Settings, Vaults, for reading only or for editing. Sharing covers the whole vault and its history, not single folders.
+- Taking someone out of a vault ends their API tokens for it too.
+- On the Server page, an administrator sees who owns each vault and whether it works. Names of vaults they cannot open are left out, and so are the notes.
+- Removing a vault only takes it out of the app. Its files stay where they are, and its owner can put it back.
+
+If nobody can sign in, use the server command: `docker compose exec branchmark node src/server/admin.ts` lists `users`, `add-user`, `set-password`, `disable` and `enable`.
+
+### Single sign-on
+
+Any OpenID Connect provider should work. It was made with Pocket ID in mind and has been tested only against a test provider.
+
+1. In the provider, add a client with the callback address `https://notes.example.com/api/oidc/callback`. Make it a public client with PKCE if you can, because that needs no secret.
+2. In `.env`, set `OIDC_ISSUER` to the provider's address, `OIDC_CLIENT_ID`, and `OIDC_NAME` to what the button should say. Set `OIDC_CLIENT_SECRET` only for a client that has one.
+3. Restart with `docker compose up -d`.
+4. Each person signs in once with their password and connects the provider under Settings, Account.
+
+A stranger with an account at the provider gets no access, because accounts are never made or matched automatically. Passwords keep working, so a broken provider cannot lock you out. Switching someone off at the provider does not end their sessions here. Switch them off in Branchmark too.
+
+### A copy in a private Git repository
+
+Each vault can send its history to a repository of its own, on GitHub, Forgejo or any Git server with SSH.
+
+1. Make an empty, private repository, without a README.
+2. In Settings, Vaults, open the vault and choose "Set up a copy". It shows a key.
+3. Add that key to the repository as a deploy key with write access.
+4. Enter the repository's SSH address.
+
+New saves are sent within about half a minute. Branchmark never overwrites or deletes anything there, and never brings changes back from it. If it cannot send, saving goes on, and Settings shows why.
+
+- **What the copy holds:** notes, files Git tracks, and their whole history. Everything ever saved is sent, including text you deleted since.
+- **What it leaves out:** accounts, sharing, API tokens, the trash's list, empty folders, and files Git ignores. For those you need a backup, described below.
+- **To recover from it:** clone the repository into `NOTES_DIR` and open that folder in the app as existing notes. History comes with it.
+- GitHub refuses files over 100 MB. Branchmark's own limit is 25 MB.
 
 ## Back up
 
@@ -53,6 +87,7 @@ This makes a new folder in `BACKUP_DIR` with every vault, its whole history, its
 - If a vault cannot be read, the others are still backed up, the command says which one is missing and ends with an error, and no older backup is removed.
 - Nothing runs it for you. Schedule it, for example just before a nightly Kopia snapshot of `BACKUP_DIR`.
 - Backups are not encrypted. They hold your notes, password hashes and token hashes. Keep a copy on another device.
+- The keys for Git copies are left out. After restoring, turn each copy off and set it up again.
 - Copying the live vault and state folders with another tool can catch a change halfway. Copy a backup instead.
 
 ## Restore
@@ -88,6 +123,7 @@ Rebuild now and then even without a new version, to pick up fixes to Git and the
 | The server stopped or lost power during a save | Nothing. The next start finishes or cancels the change. |
 | "Changes made outside Branchmark need your decision" | Review them in the app. Deletions and more than 20 changes at once wait for you. |
 | "An interrupted … needs your review" | Another program changed the same note at that moment, and the vault takes no changes until this is settled. Make a backup. Copy the note's present text somewhere. Stop Branchmark, move the file in `<state>/vaults/<id>/pending` elsewhere, and start it again. The note keeps what is on disk, and the difference is recorded as an outside change. |
+| A Git copy has a problem | Settings shows the cause. Branchmark keeps trying, at least once an hour, and "Send now" tries at once. |
 | The disk is full | Saves are refused and saved notes stay whole. The editor keeps unsaved text in the browser. Free some space. |
 | Search finds too little | Stop Branchmark, delete `<state>/vaults/<id>/search.sqlite` and start it again. |
 | "Another Branchmark server is already using this state folder" | Two copies are running. Stop one. |
@@ -103,5 +139,5 @@ Rebuild now and then even without a new version, to pick up fixes to Git and the
 - **Sizes:** notes open up to 2 MB. Added files can be up to 25 MB. A folder with over 100,000 items cannot be opened as a vault.
 - **History keeps everything.** Deleting a note or picture does not free its space, and the trash cannot be emptied yet. A password saved in a note stays in history.
 - **Empty folders** are not in Git. Backups and the trash do keep them.
-- **In the app you cannot yet** remove a vault, manage users, share a vault or change a password.
+- **Saving:** notes save after a minute without typing, or only when you save if you choose that. Until then edits are in that browser only, so an AI or another device can change the same note first. The app then asks you which version to keep.
 - **Privacy:** notes are not encrypted on disk. Anyone who can read the vault folder can read them.

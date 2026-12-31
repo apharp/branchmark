@@ -13,8 +13,10 @@ describe("settings", () => {
   it("accepts safe settings and refuses the rest", () => {
     expect(readConfig(good)).toMatchObject({ origin: "https://notes.example.com", hosts: ["notes.example.com"], host: "127.0.0.1", port: 8080, trustedProxies: [], openFrom: [], local: false });
     expect(readConfig({ ...good, BASE_URL: "http://localhost:3000", ALLOWED_HOSTS: "a, b" })).toMatchObject({ origin: "http://localhost:3000", hosts: ["localhost", "a", "b"], local: true });
+    expect(readConfig(good).oidc).toBeNull();
+    expect(readConfig({ ...good, OIDC_ISSUER: "https://id.example.com", OIDC_CLIENT_ID: "abc", OIDC_NAME: "Pocket ID" }).oidc).toMatchObject({ clientId: "abc", clientSecret: null, name: "Pocket ID" });
     for (const bad of [{ BASE_URL: "" }, { BASE_URL: "http://notes.example.com" }, { BASE_URL: "https://notes.example.com/app" }, { BASE_URL: "notes" }, { VAULT_ROOT: undefined },
-      { STATE_ROOT: "/vault/state" }, { VAULT_ROOT: "/state" }, { STATE_ROOT: "/" }, { PORT: "x" }]) expect(() => readConfig({ ...good, ...bad })).toThrow();
+      { STATE_ROOT: "/vault/state" }, { VAULT_ROOT: "/state" }, { STATE_ROOT: "/" }, { PORT: "x" }, { OIDC_ISSUER: "https://id.example.com" }, { OIDC_CLIENT_ID: "x" }, { OIDC_ISSUER: "http://id.example.com", OIDC_CLIENT_ID: "x" }]) expect(() => readConfig({ ...good, ...bad })).toThrow();
   });
 });
 
@@ -71,7 +73,8 @@ describe("the server process", () => {
     const user = await accounts.createUser("andy", PASSWORD);
     accounts.close();
     const db = new DatabaseSync(join(state, "app.sqlite"));
-    db.exec("DROP TABLE sessions; ALTER TABLE users DROP COLUMN admin; PRAGMA user_version = 1");
+    db.exec(`DROP TABLE identities; DROP TABLE remotes; DROP TABLE facts; ALTER TABLE users DROP COLUMN saving; ALTER TABLE vaults DROP COLUMN removed;
+      ALTER TABLE tokens DROP COLUMN expires; ALTER TABLE tokens DROP COLUMN last_used; DROP TABLE sessions; ALTER TABLE users DROP COLUMN admin; PRAGMA user_version = 1`);
     db.close();
     const again = new Accounts(state);
     expect((await again.signIn("andy", PASSWORD))?.user).toEqual(user);
