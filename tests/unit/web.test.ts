@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { linkTo, relativeLink } from "../../src/web/files.ts";
 import { headings, namedBy, placeOf } from "../../src/web/headings.ts";
-import { destination } from "../../src/web/paths.ts";
+import { destination, halves } from "../../src/web/paths.ts";
 
 describe("links that the app writes", () => {
   it("lead back to the same file, whatever its name", () => {
@@ -39,4 +39,10 @@ describe("places that links name", () => {
   const text = "# Top\n\n## What's new?\n\n### Notes\n\n## Old\n\n### Notes\n\nA line ^my-block\n\n# [[A|Shown]]\n";
   it.each<[string, number | undefined]>([["whats-new", 3], ["What's%20new%3F", 3], ["what s NEW", 3], ["Notes", 5], ["notes-1", 9], ["Old#Notes", 9], ["Top#Notes", 5], ["Old#Top", undefined], ["^my-block", 11], ["^block", undefined], ["Shown", 13], ["", undefined]])(
     "%s", (hash, line) => { expect(placeOf(text, hash)?.line).toBe(line); });
+});
+
+it("long names keep their ending apart", () => {
+  expect(halves("The Sacred Divide – Outline V4")).toEqual(["The Sacred Divide – Ou", "tline V4"]);
+  expect(halves("Short name")).toEqual(["Short name", ""]);
+  expect(halves("A family of names 👩‍👩‍👧 e\u0301te\u0301 V2")).toEqual(["A family of names ", "👩‍👩‍👧 e\u0301te\u0301 V2"]); // whole letters, however they are written
 });

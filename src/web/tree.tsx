@@ -1,11 +1,17 @@
 import { useMemo, useRef, useState, type KeyboardEvent } from "react";
 import type { Listing } from "./api.ts";
 import type { Drag } from "./drag.ts";
-import { ancestors, folderUrl, isInside, join, nameOf, navigate, noteUrl, parentOf, title } from "./paths.ts";
+import { ancestors, folderUrl, isInside, join, halves, nameOf, navigate, noteUrl, parentOf, title } from "./paths.ts";
 import { Icon } from "./ui.tsx";
 
 export interface Item { path: string; kind: "folder" | "note" | /** A picture or another attachment. */ "file" }
 interface Row extends Item { depth: number; open: boolean }
+
+/** A name that is cut in the middle when it does not fit, so that names that differ only at the end can be told apart. */
+function ShortName({ name }: { name: string }) {
+  const [start, end] = halves(name);
+  return <span className="short" dir="auto"><span>{start}</span>{end && <span>{end}</span>}</span>;
+}
 
 /** The folder tree. The arrow turns a folder open or shut; its name goes there. Follows the usual keys for trees. */
 export function Tree({ vault, listings, open, toggle, current, onMenu, phone, drag, drafts }: {
@@ -32,7 +38,7 @@ export function Tree({ vault, listings, open, toggle, current, onMenu, phone, dr
   const tabStop = rows.find((r) => key(r) === focus) ?? rows.find((r) => current && key(r) === key(current)) ?? rows[0];
   const go = (item: Item) => navigate(item.kind === "folder" ? folderUrl(vault, item.path) : noteUrl(vault, item.path));
   const above = current ? ancestors(current.path) : [];
-  const step = phone ? 20 : 16;
+  const step = phone ? 14 : 10;
 
   const onKeyDown = (event: KeyboardEvent, row: Row, i: number) => {
     if (event.target !== event.currentTarget) return;
@@ -69,7 +75,7 @@ export function Tree({ vault, listings, open, toggle, current, onMenu, phone, dr
             onKeyDown={(e) => onKeyDown(e, row, i)} onFocus={() => setFocus(key(row))} onContextMenu={(e) => { e.preventDefault(); onMenu(row, e.currentTarget); }}>
             {Array.from({ length: row.depth }, (_, d) => <span key={d} className="guide" style={{ left: d * step + (phone ? 20 : 12) }} />)}
             {row.kind === "folder" && <button type="button" tabIndex={-1} className="chevron" aria-label={`${row.open ? "Close" : "Open"} ${name}`} onClick={() => toggle(row.path, !row.open)}><Icon name="chevron" size={14} /></button>}
-            <button type="button" tabIndex={-1} className="name" title={name} onClick={() => go(row)}><Icon name={row.kind} size={16} /><span>{name}</span>{unsaved && <span className="unsaved" role="img" aria-label="Not saved" title="Not saved" />}</button>
+            <button type="button" tabIndex={-1} className="name" title={name} onClick={() => go(row)}><Icon name={row.kind} size={16} /><ShortName name={name} />{unsaved && <span className="unsaved" role="img" aria-label="Not saved" title="Not saved" />}</button>
             <button type="button" tabIndex={-1} className="dots" aria-label={`Actions for ${name}`} onClick={(e) => onMenu(row, e.currentTarget)}><Icon name="dots" size={16} /></button>
           </div>
         );

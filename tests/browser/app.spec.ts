@@ -292,6 +292,46 @@ test("settings: make and revoke an API token", async ({ app, page, vault }) => {
   expect((await list()).status()).toBe(401);
 });
 
+test("the file list: long names keep their endings, and its width can be changed", async ({ app, page, vault }) => {
+  for (const n of [1, 2]) await vault.api("POST", `/vaults/${vault.id}/notes`, { path: `The Sacred Divide first book outline V${n}.md`, content: "x\n" });
+  await page.goto(`${app.url}/v/${vault.id}/`);
+  const side = page.locator(".side");
+  const edge = page.getByRole("separator", { name: "Width of the file list" });
+  const width = async () => Math.round((await side.boundingBox())!.width);
+  const usual = await width();
+  const row = page.getByRole("treeitem", { name: "The Sacred Divide first book outline V2" });
+  const [start, end] = [row.locator(".short > span").first(), row.locator(".short > span").last()];
+  const cut = (part: typeof start) => part.evaluate((e) => e.scrollWidth > e.clientWidth);
+  await expect(end).toHaveText("tline V2");
+  expect([await cut(start), await cut(end)]).toEqual([true, false]);
+  const inside = async () => { const [e, r] = [(await end.boundingBox())!, (await row.boundingBox())!]; return e.x + e.width <= r.x + r.width; };
+  expect(await inside()).toBe(true);
+
+  const box = (await edge.boundingBox())!;
+  const drag = async (by: number) => { const b = (await edge.boundingBox())!; await page.mouse.move(b.x + 4, box.y + 300); await page.mouse.down(); await page.mouse.move(b.x + 4 + by, box.y + 320, { steps: 5 }); await page.mouse.up(); };
+  await drag(150);
+  expect(await width()).toBe(usual + 150);
+  expect(await cut(start)).toBe(false);
+  await page.mouse.move(900, 400); // let go: moving on changes nothing
+  expect(await width()).toBe(usual + 150);
+  await page.reload();
+  await expect(edge).toHaveAttribute("aria-valuenow", String(usual + 150));
+
+  await drag(-600);
+  expect(await width()).toBe(180);
+  expect(await inside()).toBe(true);
+  await edge.press("ArrowRight");
+  expect(await width()).toBe(196);
+  await edge.press("End");
+  expect(await width()).toBe(640);
+  await page.setViewportSize({ width: 1000, height: 800 });
+  expect(await width()).toBe(500);
+  await expect(edge).toHaveAttribute("aria-valuenow", "500");
+  await page.setViewportSize({ width: 1360, height: 860 });
+  await edge.dblclick();
+  expect(await width()).toBe(usual);
+});
+
 test.describe("on a phone", () => {
   test.use({ viewport: { width: 390, height: 844 } });
   test("the file tree is a drawer and nothing is wider than the screen", async ({ app, page, vault }) => {

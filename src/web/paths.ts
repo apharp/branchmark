@@ -6,6 +6,11 @@ export const nameOf = (path: string) => path.slice(path.lastIndexOf("/") + 1);
 export const join = (folder: string, name: string) => (folder ? `${folder}/${name}` : name);
 /** How a note's name is shown: without `.md`. */
 export const title = (path: string) => nameOf(path).replace(/\.md$/i, "");
+/** A name in two parts. The second is its last few characters, which stay in sight when the name is cut. Short names stay whole. */
+export function halves(name: string, keep = 8): [string, string] {
+  const letters = [...new Intl.Segmenter().segment(name)].map((s) => s.segment);
+  return letters.length <= keep * 2 ? [name, ""] : [letters.slice(0, -keep).join(""), letters.slice(-keep).join("")];
+}
 export const ancestors = (path: string) => path.split("/").slice(0, -1).map((_, i, all) => all.slice(0, i + 1).join("/"));
 export const isInside = (path: string, folder: string) => path === folder || path.startsWith(`${folder}/`);
 
