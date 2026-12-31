@@ -6,6 +6,7 @@ Ideas for a later version. Nothing here is built, promised or scheduled, and the
 | --- | --- |
 | [Encrypted vaults](#encrypted-vaults) | Large |
 | [Create accounts at single sign-on](#create-accounts-at-single-sign-on) | Small to medium |
+| [Several vaults for one AI app](#several-vaults-for-one-ai-app) | Medium |
 | [Smaller ideas](#smaller-ideas) | Small |
 
 ## Encrypted vaults
@@ -31,6 +32,20 @@ To decide:
 - **A name that is already taken:** refuse the sign-in, or give the new account another name.
 - **Leaving the group:** whether someone who is taken out of it can still sign in here.
 - **Passwords:** whether these accounts can have one too, for when the provider is down.
+
+## Several vaults for one AI app
+
+Let one API token, or one app that signed in, open several vaults that a person picks. Today [each opens exactly one](ai-apps.md#what-an-app-can-do), so an app needs a token or a connection for every vault.
+
+- **Choosing:** tick the vaults when making a token, and on the page where an app asks to be let in. A new vault is never added by itself.
+- **For the app:** it needs a way to see which vaults it may open, and to say which one it means each time it reads or changes something.
+
+To decide:
+
+- **Permissions:** the same for every chosen vault, or set for each, such as reading one and editing another.
+- **Changing the choice later:** whether vaults can be added to or taken off a token or connection under Settings, without making a new one.
+- **Searching:** one vault at a time, or all the chosen ones at once.
+- **Mixing vaults:** an app that opens several can carry text from one into another, which matters when some are shared with other people.
 
 ## Smaller ideas
 
