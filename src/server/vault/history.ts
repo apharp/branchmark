@@ -17,6 +17,8 @@ export interface HistoryEntry extends Version {
   summary: string;
   /** True when a move was made outside Branchmark and Git only guessed it from similar content. */
   guessed: boolean;
+  /** Why it was changed, in the words of whoever changed it. */
+  reason: string | null;
 }
 
 interface Row { commit: string; parent: string | null; time: string; author: string; message: string; status: string }
@@ -101,7 +103,7 @@ export async function history(git: Git, path: string, limit: number): Promise<{ 
         action: other ? "moved" : row.status === "D" ? "deleted" : found.get("Operation") === "restore" ? "restored" : found.get("Operation") === "links" ? "links" : row.status === "A" ? "created" : "edited",
         previous: row.parent && (row.status !== "A" || other) ? { commit: row.parent, path: other?.path ?? path } : null,
         source: source === "web" || source === "mcp" || source === "system" || source === "outside" ? source : "external",
-        userId: found.get("User") ?? null, guessed: other?.guessed ?? false,
+        userId: found.get("User") ?? null, guessed: other?.guessed ?? false, reason: found.get("Reason") ?? null,
       });
       if (other) { from = row.parent; path = other.path; continue walk; }
     }
@@ -113,6 +115,21 @@ export async function history(git: Git, path: string, limit: number): Promise<{ 
 export async function checkCommit(git: Git, commit: string) {
   if (!/^[0-9a-f]{40}$/.test(commit) || (await git.raw(["merge-base", "--is-ancestor", commit, "HEAD"], { okCodes: [0, 1, 128] })).code !== 0)
     throw new VaultError("NOT_FOUND", "There is no such version.");
+}
+
+/** A note as it was right after each of these commits, found under the name it had then. Null where there was no such note. */
+export async function versionsAt(git: Git, path: string, commits: string[]): Promise<(Version | null)[]> {
+  checkPath(path, "note");
+  for (const commit of commits) await checkCommit(git, commit);
+  const moves = (await history(git, path, 1_000_000)).entries.filter((e) => e.action === "moved" && e.previous);
+  return Promise.all(commits.map(async (commit) => {
+    let name = path;
+    for (const { previous } of moves) {
+      if (!(await git.isAncestor(commit, previous!.commit))) break;
+      name = previous!.path;
+    }
+    return await git.blobAt(commit, name) ? { commit, path: name } : null;
+  }));
 }
 
 /** Finds a version's blob. Only commits in the vault's own history count. */

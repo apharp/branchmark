@@ -51,6 +51,7 @@ Interface mock-up: https://claude.ai/artifact/NgLF3NMiLR2pnqGkdcLp1E
 | 39 | Branchmark itself runs the sign-in for AI apps (OAuth 2.1 with PKCE). A person signs in as usual, also through Pocket ID, and picks one vault, what the app may do and when it ends. API tokens stay. *Proposed.* | A provider does not know the vaults, so Branchmark has to ask anyway. No other service is needed. |
 | 40 | An app is known by an https address that describes it (Client ID Metadata Document). Its answers may only go to that same site or to the person's own device. Apps cannot register themselves. *Proposed.* | The page can then name a site that really gets the access. Registration is open to anyone and is deprecated in MCP. Claude and ChatGPT do not need it. |
 | 41 | Access tokens last an hour. A refresh token works once, and one that comes back more than a minute later ends the connection. So does going on with both answers when one was swapped twice within that minute. *Proposed.* | A stolen token is of little use, and theft shows. |
+| 42 | AI apps can list recent changes, read a note's history and compare versions, also with read-only access. They can say why they change something, in one line of the commit named `Branchmark-Reason`. Going back to an older version stays with people. *Proposed.* | A new AI session can pick up where another stopped. Git knows who changed what, but not why. |
 
 ## How backup works
 

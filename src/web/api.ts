@@ -10,14 +10,14 @@ export interface Listing { folders: string[]; notes: string[]; /** Pictures and 
 export interface Version { commit: string; path: string }
 export interface HistoryEntry extends Version {
   action: "created" | "edited" | "moved" | "deleted" | "restored" | "links"; previous: Version | null; time: string; author: string;
-  source: "web" | "mcp" | "system" | "outside" | "external"; userId: string | null; summary: string; guessed: boolean;
+  source: "web" | "mcp" | "system" | "outside" | "external"; userId: string | null; summary: string; guessed: boolean; reason: string | null;
 }
 export interface RecentFile { change: "added" | "edited" | "deleted" | "moved"; path: string; from: string | null }
 /** One commit in a vault. "links" belongs to the move with the same `request`. */
 export interface RecentEntry {
   commit: string; previous: string | null; time: string; author: string; source: HistoryEntry["source"]; userId: string | null;
   operation: "created" | "edited" | "moved" | "deleted" | "restored" | "links" | "imported" | "several";
-  from: string | null; to: string | null; request: string | null; files: RecentFile[]; /** How many files are not listed. */ others: number;
+  from: string | null; to: string | null; request: string | null; reason: string | null; files: RecentFile[]; /** How many files are not listed. */ others: number;
 }
 export interface VaultEvent { operation: string; from: string | null; to: string | null; paths: string[]; revision: string | null; actor: { kind: string; name: string } | null }
 
