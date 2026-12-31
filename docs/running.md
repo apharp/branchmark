@@ -116,6 +116,8 @@ To get back one note, use History, Recent changes or the trash in the app instea
 1. Make a backup.
 2. If `.env` names a `VERSION`, change it. Then run `docker compose pull` and `docker compose up -d`. If you build it yourself, get the new source and run `docker compose build --pull` instead of the first command.
 
+From 2.1 to 2.2, download `compose.yaml` again as well, or add `BACKUP_TO: /backup` under `environment` in yours. Without it everything else works, but nightly backups cannot be turned on. API tokens you already have keep working, and cannot move or delete. For that, make a new one.
+
 The account database upgrades itself at the first start. An older version refuses a newer database, so going back means restoring the backup. The search index rebuilds itself.
 
 If you build it yourself, rebuild now and then even without a new version, to pick up fixes to Git and the system: `docker compose build --pull --no-cache`, then `docker compose up -d`.
