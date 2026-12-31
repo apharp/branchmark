@@ -1,6 +1,13 @@
 # Roadmap
 
-Ideas for the next version. Nothing here is built, promised or scheduled, and the details are still to be decided.
+Ideas for the next version. Nothing here is built, promised or scheduled, and the details are still to be decided. Sizes are rough guesses.
+
+| Idea | Size |
+| --- | --- |
+| [Encrypted vaults](#1-encrypted-vaults) | Large |
+| [Allow outside edits, per vault](#2-allow-outside-edits-per-vault) | Small |
+| [OAuth for AI apps (MCP)](#3-oauth-for-ai-apps-mcp) | Large |
+| [File and folder tools for AI apps (MCP)](#4-file-and-folder-tools-for-ai-apps-mcp) | Medium |
 
 ## 1. Encrypted vaults
 
@@ -33,3 +40,18 @@ To decide:
 - **Who runs the sign-in:** Branchmark itself, or a provider such as Pocket ID.
 - **What a person approves:** which vault the app may open, and whether it may edit, as with API tokens now.
 - **Tokens:** they should keep working for apps that use them.
+
+## 4. File and folder tools for AI apps (MCP)
+
+Let AI apps do more of what the web app already does. Today they can [list, search, read, create and edit notes](ai-apps.md#what-an-app-can-do).
+
+- **Create a folder.**
+- **Rename or move** a note or folder, and update the links to it in other notes.
+- **Delete** a note or folder, only to the trash, so that it can be restored. AI apps would not be able to empty the trash.
+
+Tokens for reading only would still not change anything. Attachments are left for later.
+
+To decide:
+
+- **Large changes:** whether moving or deleting a folder with many notes needs a limit or an extra check first.
+- **Existing editing tokens:** whether they get the new tools, or a person has to allow moving and deleting separately.
