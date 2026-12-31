@@ -116,7 +116,7 @@ If you build it yourself, rebuild now and then even without a new version, to pi
 | What you see | What to do |
 | --- | --- |
 | The server stopped or lost power during a save | Nothing. The next start finishes or cancels the change. |
-| "Changes made outside Branchmark need your decision" | Review them in the app. Deletions and more than 20 changes at once wait for you. |
+| "Changes made outside Branchmark need your decision" | Review them in the app. Deletions and more than 20 changes at once wait for you. See [Edit notes in other programs](outside-edits.md#changes-that-wait-for-you). |
 | "An interrupted … needs your review" | Another program changed the same note at that moment, and the vault takes no changes until this is settled. Make a backup. Copy the note's present text somewhere. Stop Branchmark, move the file in `<state>/vaults/<id>/pending` elsewhere, and start it again. The note keeps what is on disk, and the difference is recorded as an outside change. |
 | A Git copy has a problem | Settings shows the cause. Branchmark keeps trying, at least once an hour, and "Send now" tries at once. |
 | The disk is full | Saves are refused and saved notes stay whole. The editor keeps unsaved text in the browser. Free some space. |

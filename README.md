@@ -56,6 +56,8 @@ In the app, choose **Open notes I already have** and pick the folder. Only admin
 | The folder has no Git repository | Branchmark makes one in the copy. | Branchmark adds one, as a hidden `.git` folder. |
 | The folder is a Git repository | The copy starts a new history. The old one stays with the original. | Branchmark keeps the history and adds its commits to the branch that is checked out. |
 
+Branchmark notices and records changes made by other programs. [Edit notes in other programs](docs/outside-edits.md) says how, and what waits for your decision.
+
 ### Do I need to set up Git first?
 
 No. If the folder has no Git repository, Branchmark makes one when it opens the folder, and records the notes as they are then.
@@ -67,6 +69,7 @@ Branchmark sends nothing to a Git server unless you [set up a copy in a private 
 ## Documentation
 
 - [Connect AI apps](docs/ai-apps.md): API tokens, Claude Code, Claude, Codex and the OpenAI API, and why ChatGPT cannot connect yet
+- [Edit notes in other programs](docs/outside-edits.md): what happens to changes made in Obsidian, an editor or a sync tool
 - [Running Branchmark](docs/running.md): HTTPS, users and sharing, single sign-on, Git copies, backup and restore, upgrades, recovery and known limits
 - [Requirements](docs/architecture-v0.3.md) and [decisions](docs/decisions.md): how it was designed
 
@@ -104,6 +107,7 @@ Tests create temporary vaults and never touch your notes.
 | `tests/release/` | Tests of the production image, and the speed check |
 | `src/server/main.ts`, `admin.ts`, `backup.ts` | Starting the server, managing users, backup and restore |
 | `docs/ai-apps.md` | Connecting AI apps |
+| `docs/outside-edits.md` | How changes by other programs are handled |
 | `docs/running.md` | Setup, backup, upgrade, recovery and limits |
 | `docs/architecture-v0.3.md` | Original requirements |
 | `docs/decisions.md` | What changed since, and test results |
