@@ -4,7 +4,7 @@ import { isInside, join, nameOf, parentOf, title } from "./paths.ts";
 import type { Item } from "./tree.tsx";
 import { Dialog, Field, Form, Icon, count } from "./ui.tsx";
 
-export type ItemDialog = { type: "new-note" | "new-folder"; folder: string } | { type: "rename" | "move" | "trash"; item: Item };
+export type ItemDialog = { type: "new-note" | "new-folder"; folder: string } | { type: "rename" | "move" | "trash"; item: Item; /** The folder a move starts from choosing. */ to?: string };
 
 interface Props {
   vault: string;
@@ -23,7 +23,7 @@ export function ItemDialogs({ dialog, ...rest }: Props) {
   switch (dialog.type) {
     case "new-note": case "new-folder": return <Create {...rest} kind={dialog.type === "new-note" ? "note" : "folder"} folder={dialog.folder} />;
     case "rename": return <Rename {...rest} item={dialog.item} />;
-    case "move": return <Move {...rest} item={dialog.item} />;
+    case "move": return <Move {...rest} item={dialog.item} start={dialog.to} />;
     case "trash": return <Trash {...rest} item={dialog.item} />;
   }
 }
@@ -50,11 +50,11 @@ function Create({ vault, kind, folder, close, created }: Inner & { kind: Item["k
 }
 
 /** The revision that proves nothing changed since these numbers were shown. */
-interface About { revision: string; notes: number; others: string[] }
-async function examine(vault: string, item: Item): Promise<About> {
+export interface About { revision: string; notes: number; others: string[] }
+export async function examine(vault: string, item: Item): Promise<About> {
   if (item.kind === "folder") return api<About>("GET", `/vaults/${vault}/folders/inspect${query({ path: item.path })}`);
-  const { revision } = await api<{ revision: string }>("GET", `/vaults/${vault}/notes${query({ path: item.path })}`);
-  return { revision, notes: 1, others: [] };
+  const { revision } = await api<{ revision: string }>("GET", `/vaults/${vault}/${item.kind === "file" ? "attachments/inspect" : "notes"}${query({ path: item.path })}`);
+  return item.kind === "file" ? { revision, notes: 0, others: [item.path] } : { revision, notes: 1, others: [] };
 }
 
 function useAbout({ vault, settle, item }: Inner & { item: Item }) {
@@ -71,7 +71,7 @@ function Links({ vault, item, to }: { vault: string; item: Item; to: string | nu
     let stale = false;
     if (to === item.path) { setNotes([]); return; }
     const timer = setTimeout(() => {
-      api<{ notes: string[] }>("GET", `/vaults/${vault}/links${query({ path: item.path, ...(to !== null && { to }) })}`).then((r) => { if (!stale) setNotes(r.notes); }, () => {});
+      brokenBy(vault, item, to).then((found) => { if (!stale) setNotes(found); }, () => {});
     }, 300);
     return () => { stale = true; clearTimeout(timer); };
   }, [vault, item.path, to]);
@@ -84,7 +84,9 @@ function Links({ vault, item, to }: { vault: string; item: Item; to: string | nu
   );
 }
 
-const move = (vault: string, item: Item, to: string, about: About) => api("POST", `/vaults/${vault}/move`, { path: item.path, kind: item.kind, expected: about.revision, to });
+export const brokenBy = (vault: string, item: Item, to: string | null) => api<{ notes: string[] }>("GET", `/vaults/${vault}/links${query({ path: item.path, ...(to !== null && { to }) })}`).then((r) => r.notes);
+
+export const move = (vault: string, item: Item, to: string, about: About) => api("POST", `/vaults/${vault}/move`, { path: item.path, kind: item.kind, expected: about.revision, to });
 
 function Rename(props: Inner & { item: Item }) {
   const { vault, item, close, moved } = props;
@@ -103,14 +105,14 @@ function Rename(props: Inner & { item: Item }) {
   );
 }
 
-function Move(props: Inner & { item: Item }) {
+function Move(props: Inner & { item: Item; start?: string }) {
   const { vault, item, close, moved } = props;
   const { about, error } = useAbout(props);
-  const [folder, setFolder] = useState(parentOf(item.path));
+  const [folder, setFolder] = useState(props.start ?? parentOf(item.path));
   const [folders, setFolders] = useState<string[]>([]);
   useEffect(() => {
     let stale = false;
-    api<Listing>("GET", `/vaults/${vault}/tree${query({ path: folder })}`).then((l) => { if (!stale) setFolders(l.folders.map((f) => join(folder, f)).filter((f) => item.kind === "note" || !isInside(f, item.path))); }, () => {});
+    api<Listing>("GET", `/vaults/${vault}/tree${query({ path: folder })}`).then((l) => { if (!stale) setFolders(l.folders.map((f) => join(folder, f)).filter((f) => item.kind !== "folder" || !isInside(f, item.path))); }, () => {});
     return () => { stale = true; };
   }, [vault, folder]);
   const to = join(folder, nameOf(item.path));

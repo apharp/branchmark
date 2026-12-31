@@ -4,9 +4,11 @@ import { yamlFrontmatter } from "@codemirror/lang-yaml";
 import { syntaxHighlighting } from "@codemirror/language";
 import { languages } from "@codemirror/language-data";
 import { search, searchKeymap } from "@codemirror/search";
-import { Annotation, EditorSelection, EditorState, Transaction, type ChangeSet, type Text } from "@codemirror/state";
+import { Annotation, Compartment, EditorSelection, EditorState, Transaction, type ChangeSet, type Text } from "@codemirror/state";
 import { EditorView, drawSelection, highlightActiveLine, keymap, lineNumbers } from "@codemirror/view";
 import { classHighlighter } from "@lezer/highlight";
+import { livePreview, type Place } from "./live.tsx";
+import { uploads, type AddFile } from "./uploads.ts";
 
 /** Marks a change that came from the server, so it is not sent back. */
 const fromServer = Annotation.define<boolean>();
@@ -54,11 +56,13 @@ export const addLink = (view: EditorView) => {
 export const LIST = /[-*+] \[[ xX]\] |[-*+] |\d+[.)] /;
 export const HEADING = /#{1,6} /;
 
-export interface EditorOptions { parent: HTMLElement; doc: Text; readOnly: boolean; label: string; onEdit: (changes: ChangeSet) => void; onSave: () => void }
+export interface EditorOptions { parent: HTMLElement; doc: Text; readOnly: boolean; label: string; live: boolean; place: Place; addFile: AddFile; onEdit: (changes: ChangeSet) => void; onSave: () => void }
 
-export function makeEditor({ parent, doc, readOnly, label, onEdit, onSave }: EditorOptions) {
+export function makeEditor({ parent, doc, readOnly, label, live, place, addFile, onEdit, onSave }: EditorOptions) {
+  const look = new Compartment();
+  const looks = (live: boolean) => (live ? livePreview(place) : [lineNumbers(), highlightActiveLine()]);
   const view = new EditorView({ parent, state: EditorState.create({ doc, extensions: [
-    lineNumbers(), history(), drawSelection(), highlightActiveLine(), EditorView.lineWrapping, search({ top: true }),
+    look.of(looks(live)), uploads(addFile), history(), drawSelection(), EditorView.lineWrapping, search({ top: true }),
     EditorState.allowMultipleSelections.of(true), EditorState.readOnly.of(readOnly), EditorView.editable.of(!readOnly),
     EditorView.contentAttributes.of({ "aria-label": label, spellcheck: "true" }),
     yamlFrontmatter({ content: markdown({ base: markdownLanguage, codeLanguages: languages }) }), syntaxHighlighting(classHighlighter),
@@ -71,5 +75,21 @@ export function makeEditor({ parent, doc, readOnly, label, onEdit, onSave }: Edi
       if (update.docChanged && !update.transactions.some((t) => t.annotation(fromServer))) onEdit(update.changes);
     }),
   ] }) });
-  return { view, replace: (changes: ChangeSet) => view.dispatch({ changes, annotations: [fromServer.of(true), Transaction.addToHistory.of(false)] }) };
+  /** The first line in sight, to keep one's place when the view changes. */
+  const topLine = () => {
+    const above = parent.closest(".scroll")!.getBoundingClientRect().top;
+    return above <= view.documentTop ? 1 : view.state.doc.lineAt(view.lineBlockAtHeight(above - view.documentTop).from).number;
+  };
+  const goToLine = (n: number, select = false) => {
+    const { from } = view.state.doc.line(Math.max(1, Math.min(n, view.state.doc.lines)));
+    view.dispatch({ ...(select && { selection: { anchor: from } }), effects: EditorView.scrollIntoView(from, { y: "start", yMargin: 16 }) });
+  };
+  const setLive = (live: boolean) => {
+    const line = topLine();
+    view.dispatch({ effects: look.reconfigure(looks(live)) });
+    if (line > 1) goToLine(line);
+  };
+  return { view, setLive, topLine, goToLine, replace: (changes: ChangeSet) => view.dispatch({ changes, annotations: [fromServer.of(true), Transaction.addToHistory.of(false)] }) };
 }
+
+export type Editor = ReturnType<typeof makeEditor>;

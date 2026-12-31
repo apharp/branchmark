@@ -13,7 +13,7 @@ import { Vault } from "./vault.ts";
 export type Caller = { userId: string } | Grant;
 
 /** What a vault opened for reading offers. */
-export type ReadableVault = Pick<Vault, "read" | "list" | "inspect" | "history" | "version" | "compare" | "listTrash" | "subscribe" | "linksBrokenBy">;
+export type ReadableVault = Pick<Vault, "read" | "list" | "inspect" | "history" | "version" | "compare" | "listTrash" | "subscribe" | "linksBrokenBy" | "attachment" | "fileRevision">;
 
 /** A folder on the server that is not a vault yet: one of the allowed starting points, and a path below it. */
 export interface Place { root: number; path: string }

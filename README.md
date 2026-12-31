@@ -2,7 +2,7 @@
 
 A self-hosted Markdown workspace. Notes stay ordinary files in ordinary folders, every save is a Git commit, and AI clients can read and edit them through MCP.
 
-**Status:** the first web app works and is tested: first-run setup, opening existing notes, browsing, reading, editing, search, trash and history. AI clients can read and make small edits through MCP. Live preview, diagrams, images and attachments are not built yet.
+**Status:** the first web app works and is tested: first-run setup, opening existing notes, browsing, live preview editing, Mermaid diagrams, pictures and attachments, search, trash and history. AI clients can read and make small edits through MCP.
 
 ## Run
 
@@ -46,7 +46,7 @@ Tests create temporary vaults and never touch your notes.
 | `src/server/search/` | Full-text search |
 | `src/server/http/` | Web server, sign-in, the web app's API, live changes |
 | `src/server/mcp/` | MCP server and its five tools |
-| `src/web/` | The web app (React and CodeMirror) |
+| `src/web/` | The web app (React, CodeMirror and Mermaid). `live.tsx` is live preview |
 | `tests/browser/` | Tests of the built app in a real browser |
 | `src/server/main.ts`, `admin.ts` | Starting the server, managing users |
 | `docs/architecture-v0.3.md` | Original requirements |

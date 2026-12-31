@@ -21,6 +21,9 @@ const SHAPES = {
   code: <path d="M8 7l-5 5 5 5M16 7l5 5-5 5" />,
   list: <><path d="M9 6h11M9 12h11M9 18h11" /><path d="M4.5 6h.01M4.5 12h.01M4.5 18h.01" strokeWidth="3" /></>,
   task: <><path d="M4 5h16v14H4z" /><path d="M8 12l3 3 5-6" /></>,
+  file: <path d="M8 12.5l6-6a3 3 0 0 1 4.2 4.2l-8 8a5 5 0 0 1-7-7l7.5-7.5" />,
+  picture: <><path d="M4 5h16v14H4z" /><circle cx="9" cy="10" r="1.5" /><path d="M5 18l5.5-5 3 3 2.5-2 4 4" /></>,
+  expand: <path d="M14 4h6v6M10 20H4v-6M20 4l-7 7M4 20l7-7" />,
   outline: <path d="M4 6h16M8 11h12M12 16h8" />,
   history: <><path d="M4 12a8 8 0 1 0 2.6-5.9L4 8.5" /><path d="M4 4v4.5h4.5M12 8v4.5l3 1.8" /></>,
 };
@@ -54,11 +57,11 @@ export function useStored<T extends string>(key: string, initial: T): [T, (value
   return [value, (next) => { localStorage.setItem(`branchmark:${key}`, next); set(next); }];
 }
 
-export function Dialog({ title, onClose, children, wide }: { title: string; onClose: () => void; children: ReactNode; wide?: boolean }) {
+export function Dialog({ title, onClose, children, wide, full }: { title: string; onClose: () => void; children: ReactNode; wide?: boolean; /** Fills the window. */ full?: boolean }) {
   const ref = useRef<HTMLDialogElement>(null);
   useEffect(() => { const dialog = ref.current!; dialog.showModal(); return () => dialog.close(); }, []);
   return (
-    <dialog ref={ref} className={`dialog ${wide ? "wide" : ""}`} aria-label={title} onCancel={(e) => { e.preventDefault(); onClose(); }}
+    <dialog ref={ref} className={`dialog ${full ? "full" : wide ? "wide" : ""}`} aria-label={title} onCancel={(e) => { e.preventDefault(); onClose(); }}
       onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
       <div className="dialog-body">
         <header><h2>{title}</h2><IconButton icon="close" label="Close" onClick={onClose} /></header>

@@ -1,8 +1,10 @@
 import { lstat, readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { VaultError } from "../errors.ts";
+import { isAttachment } from "./files.ts";
 
-export type Kind = "note" | "folder";
+/** A "file" is a picture or another attachment. */
+export type Kind = "note" | "folder" | "file";
 export interface Located {
   file: string;
   exists: boolean;
@@ -17,7 +19,7 @@ export const isHidden = (name: string) => name.startsWith(".");
 
 export function checkPath(path: string, kind: Kind) {
   const segments = path.split("/");
-  if (!path || path.includes("\0") || path.includes("\\") || !path.isWellFormed() || (kind === "note" && !isNote(path)) ||
+  if (!path || path.includes("\0") || path.includes("\\") || !path.isWellFormed() || (kind === "note" && !isNote(path)) || (kind === "file" && !isAttachment(path)) ||
     segments.some((s) => s === "" || isHidden(s)))
     throw new VaultError("PATH_INVALID", `That is not a valid ${kind} path.`);
   return segments;
@@ -36,7 +38,7 @@ export async function locate(root: string, path: string, kind: Kind): Promise<Lo
     }
     current = join(current, segment);
     const stat = await lstat(current);
-    const wantFile = i === segments.length - 1 && kind === "note";
+    const wantFile = i === segments.length - 1 && kind !== "folder";
     if (wantFile ? !stat.isFile() : !stat.isDirectory())
       throw new VaultError("PATH_INVALID", "The path crosses a link or is the wrong kind of item.");
   }

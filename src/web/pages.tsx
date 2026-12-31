@@ -1,14 +1,14 @@
 import { useEffect, useState, type ReactNode } from "react";
 import type { Site } from "./app.tsx";
 import { api, messageOf, query, type VaultInfo } from "./api.ts";
-import { folderUrl, navigate, noteUrl } from "./paths.ts";
+import { folderUrl, navigate, noteUrl, parentOf } from "./paths.ts";
 import { Dialog, Field, Form, Icon, ago, count } from "./ui.tsx";
 
 const Page = ({ title, intro, children }: { title: string; intro: string; children: ReactNode }) => (
   <div className="scroll"><div className="page"><h1>{title}</h1><p className="muted">{intro}</p>{children}</div></div>
 );
 
-interface TrashItem { id: string; path: string; kind: "note" | "folder"; deletedAt: string; deletedBy: string; files: number }
+interface TrashItem { id: string; path: string; kind: "note" | "folder" | "file"; deletedAt: string; deletedBy: string; files: number }
 
 export function TrashPage({ vault, canEdit, tick, say }: { vault: VaultInfo; canEdit: boolean; tick: number; say: (text: string) => void }) {
   const [items, setItems] = useState<TrashItem[] | null>(null);
@@ -19,12 +19,12 @@ export function TrashPage({ vault, canEdit, tick, say }: { vault: VaultInfo; can
   return (
     <Page title="Trash" intro="Items stay here until you restore them. Nothing is deleted for good.">
       {error && <p className="error" role="alert">{error}</p>}
-      {items && !items.length && <div className="empty"><strong>The trash is empty</strong><span>Notes and folders you move to the trash appear here.</span></div>}
+      {items && !items.length && <div className="empty"><strong>The trash is empty</strong><span>Notes, folders and files you move to the trash appear here.</span></div>}
       <ul className="lines">{items?.map((item) => (
         <li key={item.id}><Icon name={item.kind} /><div><strong>{item.path.replace(/\.md$/i, "")}</strong><small>{item.kind === "folder" ? `${count(item.files, "file")}, deleted` : "Deleted"} {ago(item.deletedAt).toLowerCase()} by {item.deletedBy}</small></div>
           {canEdit && <button type="button" className="button" disabled={busy !== ""} onClick={async () => {
             setBusy(item.id); setError("");
-            try { await api("POST", `/vaults/${vault.id}/trash/restore`, { id: item.id }); await load(); say(`Restored to ${item.path}.`); navigate(item.kind === "folder" ? folderUrl(vault.id, item.path) : noteUrl(vault.id, item.path)); }
+            try { await api("POST", `/vaults/${vault.id}/trash/restore`, { id: item.id }); await load(); say(`Restored to ${item.path}.`); navigate(item.kind === "note" ? noteUrl(vault.id, item.path) : folderUrl(vault.id, item.kind === "folder" ? item.path : parentOf(item.path))); }
             catch (e) { setError(messageOf(e)); } finally { setBusy(""); }
           }}>{busy === item.id ? "Restoring…" : "Restore"}</button>}</li>
       ))}</ul>

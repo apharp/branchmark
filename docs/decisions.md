@@ -25,6 +25,11 @@ Interface mock-up: https://claude.ai/artifact/NgLF3NMiLR2pnqGkdcLp1E
 
 | 15 | The first account is created on a first-run page and becomes the administrator. Unless the address is on localhost, the page needs a setup code from the server's log. Replaces the typed command in 11 for the first user. *Proposed; Andy has not confirmed the setup code.* | Andy does not want to type commands. The code stops a stranger from claiming a new public server first. |
 | 16 | An administrator can open an existing folder as a vault, only from the places listed in `OPEN_FROM`. The app shows what it found, then either copies the folder (the default) or uses it in place. *Proposed.* | Real notes are touched only after a clear choice. |
+| 17 | Live preview is our own small set of CodeMirror decorations, not Atomic Editor. Tables and diagrams are drawn whole, and show their Markdown when the cursor enters them. | Atomic Editor's table widget rewrote whole tables. Drawing over the text cannot change it. |
+| 18 | Notes open in live preview, with Source and Read beside it. The app remembers the last view. *Proposed.* | It is the view for both reading and writing, as in the mock-up. |
+| 19 | Added files go to `_attachments` at the top of the vault, as ordinary files with one commit each. Up to 25 MB, and only pictures, PDF, Office, text, audio, video and zip files. *Proposed.* | One place is easy to find and back up. Git keeps every version forever, so size matters. |
+| 20 | Diagrams are drawn by Mermaid in the browser and shown as pictures. | A picture cannot run scripts, load anything or restyle the app, even if Mermaid has a flaw. |
+| 21 | Links like `[[Note]]` are shown as text for now. | Andy's vault had no notes with them when this was built. The plan adds them only if they are common. |
 
 ## How moving, trash and history work
 
@@ -57,7 +62,7 @@ Interface mock-up: https://claude.ai/artifact/NgLF3NMiLR2pnqGkdcLp1E
 - Notes over 2 MB are listed, moved and kept in history, but not opened, edited or searched inside.
 - The search index is `search.sqlite` in each vault's state folder. It holds note text, can be deleted at any time, and is compared with the disk at least every 30 seconds while someone searches.
 - Live change notices carry paths and revisions, never content. A browser must reload what it shows after connecting, because earlier notices are not replayed.
-- Not built yet: attachments, and scheduled packing of Git files.
+- Not built yet: scheduled packing of Git files.
 
 ## How the web app works
 
@@ -65,9 +70,31 @@ Interface mock-up: https://claude.ai/artifact/NgLF3NMiLR2pnqGkdcLp1E
 - The editor sends changes, not whole notes, so untouched bytes and mixed line endings stay as they were. It saves 3 seconds after typing stops, on Ctrl/Cmd+S, and when leaving the note.
 - Unsaved text is kept in the browser until the server has it, so it survives a lost connection or a closed tab. Signing out asks before deleting it.
 - When a note changes elsewhere, an open note without edits updates itself. With edits, both texts are shown and the person picks one. The other stays in history or on disk until then.
-- HTML in notes is shown as text, and pictures as a label. Nothing in a note runs or loads.
-- Renaming or moving warns about links that will stop working. It does not rewrite them.
-- Not built yet: live preview, Mermaid, pictures and attachments, wiki links, drag and drop, emptying the trash, removing a vault, and managing users or passwords in the app.
+- HTML in notes is shown as text. Pictures in the vault are shown, and pictures on other sites only as a link. Nothing in a note runs, and nothing loads from elsewhere.
+- Renaming or moving warns about links that will stop working. It does not rewrite them. Dragging an item onto a folder moves it at once, with Undo, unless links would break or it holds more than 20 items.
+- Not built yet: wiki links, emptying the trash, removing a vault, and managing users or passwords in the app.
+
+## How live preview, diagrams and attachments work
+
+- `src/web/live.tsx` only decorates. The editor's text is always the note's exact Markdown, so undo, copying and saving work the same in every view.
+- Marks show where the cursor is, and nowhere while the editor is not in use. Nothing changes while a mouse button is held, or while a word is being composed, as in Japanese.
+- Focus is tracked with the browser's own events. CodeMirror's `focusChangeEffect` is lost when another change follows within the same moment.
+- Diagrams are limited to 20,000 characters and 500 lines between shapes, drawn one at a time, and kept for reuse. One that cannot be drawn shows why, and the rest of the note is not affected.
+- The server checks an added file's name, size and type, and that a picture's or PDF's content matches its name. The same file added again is kept once. A different one with the same name gets a number.
+- Files are served with a policy that stops anything in them from running, because an SVG opened on its own is a page. Only pictures open in the browser. The rest download.
+- Files that other programs put in the vault are shown, but like other files that are not notes, they are not committed on their own.
+- `FILE_TYPES` in `src/server/vault/files.ts` and the lists in `src/web/files.ts` must agree. A test checks it.
+
+## Results from the live preview milestone
+
+| Question | Result |
+| --- | --- |
+| Does looking at a note change it? | No. A long note with mixed syntax and Windows line endings was the same, byte for byte, after every view (T02). |
+| Does typing in live preview keep the exact Markdown? | Yes, including undo, copying, tasks and composed text (T03). |
+| Can a diagram run or load anything? | Not in our tests with scripts, unsafe links, settings in the diagram that turn protection off, frames and outside pictures (T04). |
+| How large can a note be? | In a 1 MB note, each key took about 20 ms on Andy's Mac. |
+| Does adding a file survive being killed? | Yes, at all six points. The whole file is there or nothing is. |
+| Untested | Safari, Firefox, real phones and a real Japanese or Chinese keyboard. |
 
 ## Results from the web app milestone
 

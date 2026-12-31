@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from "react";
+import { isAttachment } from "./files.ts";
 
 export const parentOf = (path: string) => (path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "");
 export const nameOf = (path: string) => path.slice(path.lastIndexOf("/") + 1);
@@ -27,6 +28,18 @@ export function resolveLink(from: string, href: string): { path: string; hash: s
 const encode = (path: string) => path.split("/").map(encodeURIComponent).join("/");
 export const noteUrl = (vault: string, path: string) => `/v/${vault}/${encode(path)}`;
 export const folderUrl = (vault: string, path: string) => `/v/${vault}/${path ? `${encode(path)}/` : ""}`;
+
+export const fileUrl = (vault: string, path: string) => `/api/vaults/${vault}/attachments?${new URLSearchParams({ path })}`;
+
+/** Where a link in a note goes, or null when it leads outside the vault or to something that cannot be opened. */
+export function destination(vault: string, from: string, href: string): { kind: "note" | "folder" | "file" | "web"; url: string; path: string; hash: string } | null {
+  const inside = resolveLink(from, href);
+  if (!inside) return /^(https?|mailto):/i.test(href) ? { kind: "web", url: href, path: "", hash: "" } : null;
+  const { path, hash } = inside;
+  if (/\.md$/i.test(path)) return { kind: "note", url: noteUrl(vault, path) + (hash && `#${hash}`), path, hash };
+  if (href.replace(/[?#].*$/, "").endsWith("/") || !/\.[^./]+$/.test(path)) return { kind: "folder", url: folderUrl(vault, path), path, hash };
+  return isAttachment(path) ? { kind: "file", url: fileUrl(vault, path), path, hash } : null;
+}
 
 export type Route =
   | { page: "folder" | "note"; vault: string; path: string }

@@ -51,8 +51,8 @@ describe("folders", () => {
     const { vault, write } = await setup();
     write("Projects/Note 10.md", "");
     write("Projects/Note 2.MD", "");
-    expect(await vault.list("")).toEqual({ folders: ["Projects"], notes: ["other.md"] });
-    expect(await vault.list("Projects")).toEqual({ folders: ["Deep", "Empty"], notes: ["Note 2.MD", "Note 10.md", "Story.md"] });
+    expect(await vault.list("")).toEqual({ folders: ["Projects"], notes: ["other.md"], files: [] });
+    expect(await vault.list("Projects")).toEqual({ folders: ["Deep", "Empty"], notes: ["Note 2.MD", "Note 10.md", "Story.md"], files: ["map.png"] });
     await expect(vault.list("Missing")).rejects.toMatchObject(code("NOT_FOUND"));
     for (const path of ["..", ".git", "/", "Projects/", "other.md"]) await expect(vault.list(path), path).rejects.toMatchObject(code("PATH_INVALID"));
   });

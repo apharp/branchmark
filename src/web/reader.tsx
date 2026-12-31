@@ -6,26 +6,31 @@ import ReactMarkdown, { type Components } from "react-markdown";
 import remarkFrontmatter from "remark-frontmatter";
 import remarkGfm from "remark-gfm";
 import { parse } from "yaml";
-import { folderUrl, noteUrl, resolveLink } from "./paths.ts";
+import { Diagram } from "./diagram.tsx";
+import { isPicture } from "./files.ts";
+import { namedBy, slugger } from "./headings.ts";
+import { destination } from "./paths.ts";
 import { Link } from "./ui.tsx";
 
-interface HtmlNode { type: string; tagName?: string; value?: string; properties?: Record<string, unknown>; children?: HtmlNode[] }
+interface HtmlNode { type: string; tagName?: string; value?: string; properties?: Record<string, unknown>; children?: HtmlNode[]; position?: { start: { line: number } } }
 const textOf = (node: HtmlNode): string => node.value ?? node.children?.map(textOf).join("") ?? "";
 
-/** Gives headings the ids that links such as `Note.md#some-heading` use. The prefix keeps notes from naming parts of the app. */
-function headingIds() {
+/** Prepares the page: ids that links use for headings, source lines for keeping one's place, and finished tasks. */
+function prepare() {
   return (tree: HtmlNode) => {
-    const used = new Map<string, number>();
+    const slug = slugger();
     const visit = (node: HtmlNode) => {
-      if (/^h[1-6]$/.test(node.tagName ?? "") && !node.properties?.id) {
-        const slug = textOf(node).toLowerCase().trim().replace(/[^\p{L}\p{M}\p{N}\p{Pc} -]/gu, "").replaceAll(" ", "-");
-        const n = used.get(slug) ?? 0;
-        used.set(slug, n + 1);
-        node.properties = { ...node.properties, id: `h-${slug}${n ? `-${n}` : ""}` };
+      // The prefix keeps notes from naming parts of the app.
+      if (/^h[1-6]$/.test(node.tagName ?? "") && !node.properties?.id) node.properties = { ...node.properties, id: `h-${slug(textOf(node))}` };
+      if (node.tagName === "li" && node.children?.some((c) => (c.tagName === "input" ? c : c.tagName === "p" ? c.children?.[0] : undefined)?.properties?.checked)) {
+        const own = (c: HtmlNode) => !/^(ul|ol|input|p|pre|div)$/.test(c.tagName ?? "") && !(c.type === "text" && !c.value?.trim());
+        const finish = (all: HtmlNode[]): HtmlNode[] => all.map((c) => (c.tagName === "p" ? { ...c, children: finish(c.children ?? []) } : own(c) ? { type: "element", tagName: "span", properties: { className: ["done"] }, children: [c] } : c));
+        node.children = finish(node.children);
       }
       node.children?.forEach(visit);
     };
     visit(tree);
+    for (const node of tree.children ?? []) if (node.tagName && node.position) node.properties = { ...node.properties, "data-line": node.position.start.line };
   };
 }
 
@@ -48,7 +53,7 @@ function Code({ code, language }: { code: string; language: string }) {
 }
 
 /** The block of settings at the top of a note. */
-function Properties({ text }: { text: string }) {
+export function Properties({ text }: { text: string }) {
   const yaml = /^\uFEFF?---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/.exec(text)?.[1];
   if (!yaml) return null;
   let entries: [string, unknown][] | null = null;
@@ -59,38 +64,55 @@ function Properties({ text }: { text: string }) {
 }
 
 function scrollToHeading(top: HTMLElement | null, hash: string) {
-  let id = hash;
-  try { id = decodeURIComponent(hash); } catch { /* as written */ }
-  const target = top && [...top.querySelectorAll("[id]")].find((e) => e.id === `h-${id.toLowerCase()}` || e.id === id);
+  const id = namedBy(hash);
+  const target = top && [...top.querySelectorAll("[id]")].find((e) => e.id === `h-${id}` || e.id.toLowerCase() === id);
   target?.scrollIntoView({ block: "start" });
 }
 
-/** A note as finished text. HTML in notes is shown as text and never run, and nothing is loaded from other sites. */
-export const Reader = memo(function Reader({ vault, path, text, hash }: { vault: string; path: string; text: string; hash: string }) {
-  const ref = useRef<HTMLElement>(null);
+/** A picture from the vault. One on another site is only named, because loading it would tell that site what is being read. */
+export function Picture({ vault, path, src, alt, title }: { vault: string; path: string; src: string; alt: string; title?: string }) {
+  const [missing, setMissing] = useState(false);
+  const to = destination(vault, path, src);
+  useEffect(() => setMissing(false), [to?.url]);
+  if (to?.kind === "web") return <span className="picture">Picture on another site: <a href={src} target="_blank" rel="noopener noreferrer">{alt || src}</a></span>;
+  if (to?.kind !== "file" || !isPicture(to.path)) return <span className="picture">Picture: {alt || src || "no description"}</span>;
+  if (missing) return <span className="picture">Picture not found: {alt || to.path}</span>;
+  return <img className="shown" src={to.url} alt={alt} title={title} loading="lazy" draggable={false} onError={() => setMissing(true)} />;
+}
+
+/** Markdown as finished text. HTML in notes is shown as text and never run, and nothing is loaded from other sites. */
+export const Markdown = memo(function Markdown({ vault, path, text, onHash }: { vault: string; path: string; text: string; /** Goes to a heading in this note. */ onHash: (hash: string) => void }) {
+  const go = useRef(onHash);
+  go.current = onHash;
   const components = useMemo((): Components => ({
     a({ href = "", children }) {
-      const inside = resolveLink(path, href);
-      if (!inside) return /^(https?|mailto):/i.test(href) ? <a href={href} target="_blank" rel="noopener noreferrer">{children}</a> : <span className="dead" title="This link leads outside the vault">{children}</span>;
-      const end = inside.hash ? `#${inside.hash}` : "";
-      if (inside.path === path) return <Link href={noteUrl(vault, path) + end} onClick={() => scrollToHeading(ref.current, inside.hash)}>{children}</Link>;
-      if (/\.md$/i.test(inside.path)) return <Link href={noteUrl(vault, inside.path) + end}>{children}</Link>;
-      if (href.replace(/[?#].*$/, "").endsWith("/") || !/\.[^./]+$/.test(inside.path)) return <Link href={folderUrl(vault, inside.path)}>{children}</Link>;
-      return <span className="dead" title={`${inside.path} is not a note, so it cannot be opened here yet`}>{children}</span>;
+      const to = destination(vault, path, href);
+      if (!to) return <span className="dead" title="This cannot be opened from here">{children}</span>;
+      if (to.kind === "web" || to.kind === "file") return <a href={to.url} target="_blank" rel="noopener noreferrer">{children}</a>;
+      return <Link href={to.url} onClick={() => { if (to.path === path) go.current(to.hash); }}>{children}</Link>;
     },
-    img: ({ src, alt }) => <span className="picture">Picture: {alt || (typeof src === "string" && src) || "no description"}</span>,
+    img: ({ src, alt, title }) => <Picture vault={vault} path={path} src={typeof src === "string" ? src : ""} alt={alt ?? ""} title={title} />,
     pre({ node }) {
-      const code = (node as HtmlNode | undefined)?.children?.[0];
+      const element = node as HtmlNode | undefined;
+      const code = element?.children?.[0];
       const names = (code?.properties?.className as string[] | undefined) ?? [];
-      return <Code code={code ? textOf(code).replace(/\n$/, "") : ""} language={names.find((c) => c.startsWith("language-"))?.slice(9) ?? ""} />;
+      const language = names.find((c) => c.startsWith("language-"))?.slice(9) ?? "";
+      const text = code ? textOf(code).replace(/\n$/, "") : "";
+      return <div data-line={element?.properties?.["data-line"] as number | undefined}>{language.toLowerCase() === "mermaid" ? <Diagram code={text} showCode /> : <Code code={text} language={language} />}</div>;
     },
-    table: ({ children }) => <div className="table" tabIndex={0}><table>{children}</table></div>,
+    table: ({ children, node }) => <div className="table" tabIndex={0} data-line={(node as HtmlNode | undefined)?.properties?.["data-line"] as number | undefined}><table>{children}</table></div>,
   }), [vault, path]);
+  return <ReactMarkdown remarkPlugins={[remarkGfm, remarkFrontmatter]} rehypePlugins={[prepare]} components={components}>{text}</ReactMarkdown>;
+});
+
+/** A whole note for reading. */
+export const Reader = memo(function Reader({ vault, path, text, hash }: { vault: string; path: string; text: string; hash: string }) {
+  const ref = useRef<HTMLElement>(null);
   useEffect(() => { if (hash) scrollToHeading(ref.current, hash); }, [hash, path]);
   return (
     <article ref={ref} className="prose">
       <Properties text={text} />
-      <ReactMarkdown remarkPlugins={[remarkGfm, remarkFrontmatter]} rehypePlugins={[headingIds]} components={components}>{text}</ReactMarkdown>
+      <Markdown vault={vault} path={path} text={text} onHash={(to) => scrollToHeading(ref.current, to)} />
     </article>
   );
 });

@@ -1,16 +1,19 @@
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { z } from "zod";
 import type { Accounts } from "../auth/accounts.ts";
+import { VaultError } from "../errors.ts";
 import { applyChangeSet, type ChangeSetJson } from "../edits/changeset.ts";
 import { editNote, readText } from "../notes.ts";
+import { MAX_FILE_BYTES } from "../vault/files.ts";
 import type { Vaults } from "../vault/vaults.ts";
 import type { VaultEvent } from "../vault/vault.ts";
+import { sendAttachment } from "./attachments.ts";
 import { input } from "./input.ts";
 import { userOf } from "./session.ts";
 
 const path = z.string().max(4096);
 const id = z.uuid();
-const kind = z.enum(["note", "folder"]);
+const kind = z.enum(["note", "folder", "file"]);
 const access = z.enum(["read", "edit"]);
 const revision = z.string().max(100);
 const version = z.strictObject({ commit: z.string().max(64), path });
@@ -76,6 +79,18 @@ export function registerVaultRoutes(api: FastifyInstance, accounts: Accounts, va
       const { changed, revision: now, commit } = await editNote(await writer(request), { path: body.path, expected: body.expected, actor: actor(request) },
         (original) => ({ bytes: applyChangeSet(original, body.changes as ChangeSetJson), diff: "" }));
       return { path: body.path, changed, revision: now, commit };
+    });
+
+    vault.get("/attachments", async (request, reply) => sendAttachment(request, reply, (await (await reader(request)).attachment(input(z.strictObject({ path }), request.query).path)).file));
+    vault.get("/attachments/inspect", async (request) => ({ revision: await (await reader(request)).fileRevision(input(z.strictObject({ path }), request.query).path) }));
+    // The file itself is the body. Browsers ask before sending this type to another site, as they do for JSON.
+    vault.register(async (files) => {
+      files.addContentTypeParser("application/octet-stream", { parseAs: "buffer", bodyLimit: MAX_FILE_BYTES }, (_, body, done) => done(null, body));
+      files.post("/attachments", { bodyLimit: MAX_FILE_BYTES }, async (request, reply) => {
+        const { name } = input(z.strictObject({ name: z.string().min(1).max(1000) }), request.query);
+        if (!Buffer.isBuffer(request.body)) throw new VaultError("INVALID_INPUT", "Send the file itself.");
+        return reply.code(201).send(await (await writer(request)).addFile({ name, bytes: request.body, actor: actor(request) }));
+      });
     });
 
     vault.post("/folders", async (request, reply) => {

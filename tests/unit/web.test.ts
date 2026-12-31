@@ -1,0 +1,36 @@
+import { describe, expect, it } from "vitest";
+import { linkTo, relativeLink } from "../../src/web/files.ts";
+import { headings, namedBy } from "../../src/web/headings.ts";
+import { destination } from "../../src/web/paths.ts";
+
+describe("links that the app writes", () => {
+  it("lead back to the same file, whatever its name", () => {
+    const names = ["map.png", "a b.png", "100% (1) [x] #2?.png", "été 🙂.png", "it's_*here*.png", "a&b=c+d.png"];
+    for (const from of ["Note.md", "Projects/Note.md", "Projects/Deep/Note.md", "_attachments/Note.md"])
+      for (const name of names) {
+        const link = relativeLink(from, `_attachments/${name}`);
+        expect(link).not.toMatch(/[\s()<>[\]*]/);
+        const url = destination("v", from, link)!.url;
+        const path = url.includes("?") ? new URLSearchParams(url.split("?")[1]).get("path") : null;
+        expect(path ?? decodeURIComponent(url), `${from} ${name}`).toContain(`_attachments/${name}`);
+      }
+  });
+  it("show pictures, and name other files", () => {
+    expect(linkTo("A/Note.md", "_attachments/my map.png", "my map.png")).toBe("![my map](../_attachments/my%20map.png)");
+    expect(linkTo("Note.md", "_attachments/a.pdf", "a.pdf")).toBe("[a.pdf](_attachments/a.pdf)");
+  });
+  it("are refused when they leave the vault or could run something", () => {
+    for (const href of ["javascript:alert(1)", "data:text/html,x", "vbscript:x", "../../../out.md", "/etc/passwd", "//evil.example/x"]) expect(destination("v", "A/Note.md", href), href).toBeNull();
+    // Written oddly, they are only names of things in the vault.
+    for (const href of [" JavaScript:alert(1)", "java\nscript:alert(1)", "\u0001javascript:x"]) expect(destination("v", "A/Note.md", href)!.url, href).toMatch(/^\/v\/v\/A\//);
+  });
+});
+
+it("headings are found the way GitHub names them", () => {
+  const text = "---\ntitle: x\n---\n# One\n\n## Two words!\n\n## Two words!\n\n```\n# not one\n```\n";
+  const found = headings(text);
+  expect(found.map((h) => h.slug)).toEqual(["one", "two-words", "two-words-1"]);
+  expect(found.map((h) => h.line)).toEqual([4, 6, 8]);
+  expect(namedBy("%C3%89t%C3%A9")).toBe("été");
+  expect(namedBy("100%")).toBe("100%");
+});

@@ -115,11 +115,12 @@ main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .folder-head { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-bottom: 6px; }
 .folder-head h1 { flex: 1 1 260px; }
 .children { list-style: none; border-top: 1px solid var(--line); }
-.children li { border-bottom: 1px solid var(--line); }
-.children li > :is(a, button) { width: 100%; min-height: 50px; display: flex; align-items: center; gap: 16px; padding: 8px 10px; border-radius: 0; color: var(--ink); text-align: left; text-decoration: none; font-weight: 500; }
+.children li { border-bottom: 1px solid var(--line); display: flex; align-items: center; }
+.children li > :is(a, button:not(.icon)) { width: 100%; min-height: 50px; display: flex; align-items: center; gap: 16px; padding: 8px 10px; border-radius: 0; color: var(--ink); text-align: left; text-decoration: none; font-weight: 500; }
 .children li > a:hover { background: var(--hov); }
 .children li span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .children svg { color: var(--mut); }
+[data-drop] { outline: 2px solid var(--acc); outline-offset: -2px; background: var(--sel) !important; }
 .children .folder svg:first-child, .picker svg:first-child { color: var(--acc); }
 .picker { max-height: 44vh; overflow: auto; border-bottom: 1px solid var(--line); }
 .picker li:last-child { border-bottom: 0; }
@@ -180,6 +181,12 @@ main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 
 .dialog { width: min(480px, calc(100vw - 20px)); max-height: calc(100dvh - 20px); margin: 10vh auto auto; padding: 0; border: 0; border-radius: 14px; background: var(--bg); color: var(--ink); box-shadow: 0 24px 60px var(--shadow); }
 .dialog.wide { width: min(680px, calc(100vw - 20px)); margin-top: 72px; }
+.dialog.full { width: calc(100vw - 20px); max-width: none; height: calc(100dvh - 20px); margin: auto; }
+.full > .dialog-body { height: 100%; padding-bottom: 14px; }
+.viewer-tools { display: flex; align-items: center; gap: 8px; }
+.viewer-tools [role="status"] { min-width: 44px; text-align: center; }
+.viewer { flex: 1; min-height: 0; overflow: auto; display: grid; place-content: safe center; border: 1px solid var(--line); border-radius: 10px; }
+.viewer img { display: block; max-width: none; height: auto; }
 .dialog::backdrop { background: rgb(8 18 25 / .45); }
 .dialog-body { display: flex; flex-direction: column; gap: 16px; padding: 14px 20px 20px; }
 .dialog-body > header { display: flex; align-items: center; gap: 8px; margin-right: -8px; }
@@ -214,7 +221,7 @@ mark { background: var(--ambg); color: var(--amb); font-weight: 600; }
 .toast button:hover:not(:disabled) { background: none; }
 
 .prose { font-size: 17px; line-height: 1.62; overflow-wrap: anywhere; }
-.prose > * { margin: 0 0 16px; }
+.prose > *, .prose > div > pre { margin: 0 0 16px; }
 .prose :is(h1, h2, h3, h4, h5, h6) { line-height: 1.3; font-weight: 600; margin: 28px 0 10px; scroll-margin-top: 16px; }
 .prose > :is(h1, h2, h3, .properties):first-child, .prose > .properties + :is(h1, h2) { margin-top: 0; }
 .prose h1 { font-size: 32px; line-height: 1.2; }
@@ -232,6 +239,23 @@ mark { background: var(--ambg); color: var(--amb); font-weight: 600; }
 .prose blockquote > :last-child { margin-bottom: 0; }
 .prose pre { padding: 14px 16px; overflow: auto; background: var(--pan); border-radius: 8px; font: 14px/1.6 var(--mono); }
 .prose pre code { padding: 0; background: none; font-size: inherit; overflow-wrap: normal; }
+.prose img.shown, .lp-picture img.shown { max-width: 100%; height: auto; border-radius: 8px; vertical-align: middle; }
+.prose .done { color: var(--mut); text-decoration: line-through; }
+/* Something wide in one block must not widen the whole note. */
+.live .cm-content { min-width: 0; width: 100%; }
+.lp-block { contain: inline-size; }
+.diagram { margin: 0 0 16px; padding: 22px; border: 1px solid var(--line); border-radius: 10px; position: relative; text-align: center; }
+.diagram img { max-width: 100%; height: auto; display: block; margin: 0 auto; }
+.diagram.wrong img { opacity: .45; }
+.diagram .larger { position: absolute; top: 6px; right: 6px; background: var(--bg); opacity: 0; }
+.diagram:is(:hover, :focus-within) .larger, .phone .larger { opacity: 1; }
+/* Without a mouse the button always shows, so it gets room of its own. */
+.phone .diagram:has(.larger) { padding: 14px 14px 46px; }
+.phone .diagram .larger { top: auto; bottom: 4px; }
+@media (hover: none) { .diagram .larger { opacity: 1; } .diagram:has(.larger) { padding-bottom: 46px; } .diagram .larger { top: auto; bottom: 4px; } }
+.diagram-problem { text-align: left; color: var(--del); font-size: 15px; }
+.prose .diagram-problem pre { margin: 6px 0 12px; padding: 0; background: none; font-size: 13px; line-height: 1.5; }
+.diagram > pre { text-align: left; margin: 0; }
 .prose hr { border: 0; border-top: 1px solid var(--line); margin: 28px 0; }
 .table { overflow-x: auto; }
 .table table { width: 100%; border-collapse: collapse; font-size: 16px; }
@@ -257,6 +281,43 @@ mark { background: var(--ambg); color: var(--amb); font-weight: 600; }
 .cm-editor .cm-panels { background: var(--pan); color: var(--ink); border-radius: 8px; border: 0; font: 15px var(--sans); position: sticky; z-index: 3; }
 .cm-editor .cm-textfield { background: var(--bg); border: 1px solid var(--edge); border-radius: 5px; color: var(--ink); padding: 4px 8px; font-size: 15px; }
 .cm-editor .cm-button { background: var(--bg); border: 1px solid var(--line); border-radius: 5px; color: var(--ink); font-size: 14px; padding: 4px 10px; }
+.uploading { color: var(--mut); font: italic 15px var(--sans); }
+/* Live preview. The spacing follows the reading view, but lines may not have margins above or below. */
+.editor.prose-width { max-width: 760px; padding: 32px 40px 40vh; }
+.phone .editor.prose-width { padding: 20px 18px 40vh; }
+.cm-editor.live { font: 17px/1.62 var(--sans); }
+.live .cm-line { padding: 0; }
+.live .tok-heading { color: inherit; }
+.live .cm-line:not(.lp-code-line) :is(.tok-link, .tok-url) { color: inherit; }
+.live .lp-mark, .live .lp-mark * { color: var(--mut) !important; font-weight: 400; }
+.live .lp-h { font-weight: 600; line-height: 1.3; padding-top: 12px; }
+.live .lp-h1 { font-size: 32px; line-height: 1.2; letter-spacing: -.015em; padding-top: 0; }
+.phone .live .lp-h1 { font-size: 28px; }
+.live .lp-h2 { font-size: 22px; }
+.live .lp-h3 { font-size: 18px; }
+.live .lp-strong { font-weight: 600; }
+.live .lp-em { font-style: italic; }
+.live .lp-strike { text-decoration: line-through; }
+.live .lp-code { font: .88em var(--mono); background: var(--pan); padding: 2px 0; border-radius: 4px; }
+.live .lp-done { color: var(--mut); text-decoration: line-through; }
+.live a.lp-link { color: var(--acc); text-decoration: underline; cursor: pointer; }
+.live a.lp-link.lp-open { cursor: text; }
+.live a.lp-dead { color: inherit; text-decoration: underline dotted; cursor: text; }
+.live .lp-quote { color: var(--mut); padding-left: calc(20px * var(--quotes) + var(--pad)); background: repeating-linear-gradient(to right, var(--line) 0 2px, transparent 2px 20px) no-repeat 0 0 / calc(20px * var(--quotes)) 100%; }
+.live .lp-item { padding-left: calc(20px * var(--quotes) + var(--pad)); }
+.live .lp-hang { text-indent: -26px; }
+.live :is(.lp-item > *, .lp-bullet, .lp-check) { text-indent: 0; }
+.live :is(.lp-bullet, .lp-check, .lp-item > .lp-item) { display: inline-block; min-width: 26px; padding: 0; color: var(--mut); }
+.live .lp-bullet { text-align: center; padding-right: 6px; }
+.live .lp-check input { width: 17px; height: 17px; margin: 0; vertical-align: -2px; accent-color: var(--acc); }
+.live .lp-rule { display: inline-block; width: 100%; border-top: 1px solid var(--line); vertical-align: middle; }
+.live .lp-code-line { font: 14px/1.6 var(--mono); background: var(--pan); padding: 0 16px; margin-left: calc(20px * var(--quotes, 0) + var(--pad, 0px)); }
+.live .lp-code-line.lp-first { border-radius: 8px 8px 0 0; padding-top: 4px; }
+.live .lp-code-line.lp-last { border-radius: 0 0 8px 8px; padding-bottom: 4px; }
+.live .lp-block { cursor: text; }
+.live .lp-block > * { margin: 0; }
+.live .lp-block .properties { padding-bottom: 4px; }
+.live .lp-picture { display: inline-block; max-width: 100%; }
 .tok-heading { color: var(--acc); font-weight: 600; }
 .tok-strong { font-weight: 600; }
 .tok-emphasis { font-style: italic; }

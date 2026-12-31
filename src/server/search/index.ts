@@ -68,7 +68,7 @@ export class SearchIndex {
   note({ operation, to, paths }: VaultEvent) {
     if (operation === "folder") return;
     if (operation === "move" || operation === "trash" || operation === "restore") this.#stale = "all"; // may be a whole folder
-    else if (this.#stale !== "all") for (const path of operation === "save" ? [to!] : paths) this.#stale.add(path);
+    else if (this.#stale !== "all") for (const path of operation === "save" ? [to!] : paths) if (isNote(path)) this.#stale.add(path);
   }
 
   /** Deletes the index and reads every note again. */

@@ -143,7 +143,7 @@ describe("notes over the API", () => {
   it("creates, moves, trashes and restores folders", async () => {
     expect((await andy.call("POST", `${v}/folders`, { path: "Projects/Empty" })).status).toBe(201);
     await andy.call("POST", `${v}/notes`, { path: "Projects/Plan.md", content: "# Plan\n" });
-    expect((await andy.call("GET", `${v}/tree${q({ path: "Projects" })}`)).body).toEqual({ folders: ["Empty"], notes: ["Plan.md"] });
+    expect((await andy.call("GET", `${v}/tree${q({ path: "Projects" })}`)).body).toEqual({ folders: ["Empty"], notes: ["Plan.md"], files: [] });
     const look = async (path: string) => (await andy.call("GET", `${v}/folders/inspect${q({ path })}`)).body;
     const moved = await andy.call("POST", `${v}/move`, { path: "Projects", kind: "folder", expected: (await look("Projects")).revision, to: "Archive/Projects" });
     expect(moved).toMatchObject({ status: 200, body: { path: "Archive/Projects" } });
@@ -152,7 +152,7 @@ describe("notes over the API", () => {
     expect((await andy.call("GET", `${v}/search?q=plan`)).body.results).toEqual([]);
     expect((await andy.call("GET", `${v}/trash`)).body.items).toMatchObject([{ id: trashed.body.id, path: "Archive", deletedBy: "andy" }]);
     expect((await andy.call("POST", `${v}/trash/restore`, { id: trashed.body.id })).status).toBe(200);
-    expect((await andy.call("GET", `${v}/tree${q({ path: "Archive/Projects" })}`)).body).toEqual({ folders: ["Empty"], notes: ["Plan.md"] });
+    expect((await andy.call("GET", `${v}/tree${q({ path: "Archive/Projects" })}`)).body).toEqual({ folders: ["Empty"], notes: ["Plan.md"], files: [] });
   });
 
   it("refuses bad paths and input without revealing server paths", async () => {

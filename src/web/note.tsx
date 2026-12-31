@@ -1,20 +1,24 @@
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { EditorView } from "@codemirror/view";
-import { HEADING, LIST, addLink, makeEditor, startLines, wrap } from "./editor.ts";
-import { headings } from "./headings.ts";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { addFile, messageOf } from "./api.ts";
+import { HEADING, LIST, addLink, makeEditor, startLines, wrap, type Editor } from "./editor.ts";
+import { linkTo } from "./files.ts";
+import { headings, namedBy } from "./headings.ts";
 import { History } from "./history.tsx";
-import { folderUrl, parentOf, title, useHash } from "./paths.ts";
+import { destination, folderUrl, navigate, parentOf, title, useHash } from "./paths.ts";
 import { Reader } from "./reader.tsx";
 import { lineDiff, type NoteSession } from "./session.ts";
+import { insertFiles } from "./uploads.ts";
 import { Diff, Icon, IconButton, Link, useStored } from "./ui.tsx";
 
-export type Mode = "source" | "read";
+export type Mode = "live" | "source" | "read";
 type Panel = "" | "outline" | "history";
 const STATUS = { loading: "Opening", saved: "Saved", editing: "Editing", saving: "Saving", waiting: "Waiting for another program’s change to be recorded", offline: "Not saved: the server cannot be reached. Trying again", conflict: "Not saved: two versions", gone: "Not saved: the note is gone", failed: "Not saved" };
 
-export function NotePage({ vault, userId, session, canEdit, phone, tick, mode, setMode, onMenu, say }: {
+export function NotePage({ vault, userId, session, canEdit, phone, tick, mode: wanted, setMode, onMenu, say }: {
   vault: string; userId: string; session: NoteSession; canEdit: boolean; phone: boolean; tick: number; mode: Mode; setMode: (mode: Mode) => void; onMenu: (from: HTMLElement) => void; say: (text: string) => void;
 }) {
+  // Live preview is for writing, so without edit access the finished view takes its place.
+  const mode = wanted === "live" && !canEdit ? "read" : wanted;
   const version = useSyncExternalStore(session.subscribe, session.version);
   const hash = useHash();
   const [stored, setStored] = useStored<Panel>("panel", "");
@@ -24,18 +28,70 @@ export function NotePage({ vault, userId, session, canEdit, phone, tick, mode, s
   const setPanel = (next: Panel) => (phone ? setOpened({ on: session, panel: next }) : setStored(next));
   const host = useRef<HTMLDivElement>(null);
   const page = useRef<HTMLDivElement>(null);
-  const [view, setView] = useState<EditorView | null>(null);
+  const picker = useRef<HTMLInputElement>(null);
+  const [editor, setEditor] = useState<Editor | null>(null);
+  const view = editor?.view;
+  const shownMode = useRef(mode);
   const [copied, setCopied] = useState(false);
 
+  const add = async (file: File) => {
+    try {
+      const { name, path } = await addFile(vault, file);
+      return linkTo(session.path, path, name);
+    } catch (error) { say(`“${file.name}” was not added. ${messageOf(error)}`); throw error; }
+  };
+  const follow = (href: string) => {
+    const to = destination(vault, session.path, href);
+    if (!to) return say("This link leads outside the vault, or to a file that cannot be opened here.");
+    if (to.kind === "web" || to.kind === "file") return void window.open(to.url, "_blank", "noopener,noreferrer");
+    navigate(to.url);
+    if (to.path === session.path && to.hash) latest.current(to.hash);
+  };
+  const latest = useRef<(name: string) => void>(() => {});
   useEffect(() => {
     if (!session.loaded) return;
-    const editor = makeEditor({ parent: host.current!, doc: session.doc, readOnly: !canEdit, label: `Markdown of ${title(session.path)}`, onEdit: (changes) => session.edit(changes), onSave: () => void session.save() });
-    session.onReplace = editor.replace;
-    setView(editor.view);
-    return () => { session.onReplace = () => {}; editor.view.destroy(); };
+    const made = makeEditor({ parent: host.current!, doc: session.doc, readOnly: !canEdit, label: `Text of ${title(session.path)}`, live: mode === "live", addFile: add,
+      place: { vault, path: session.path, follow }, onEdit: (changes) => session.edit(changes), onSave: () => void session.save() });
+    session.onReplace = made.replace;
+    setEditor(made);
+    return () => { session.onReplace = () => {}; made.view.destroy(); };
   }, [session, session.loaded, canEdit]);
   const reading = mode === "read";
-  useEffect(() => { if (view && !reading) { view.requestMeasure(); if (!phone) view.focus(); } }, [view, reading]);
+  // An empty note is there to be written in. Any other opens as finished text, without showing Markdown at the cursor.
+  useEffect(() => { if (editor && !reading && !phone && !session.doc.length) editor.view.focus(); }, [editor]);
+  /** Changes the view, and stays at the same place in the note. */
+  const line = useRef(1);
+  useLayoutEffect(() => {
+    const before = shownMode.current;
+    shownMode.current = mode;
+    if (!editor || before === mode) return;
+    if (mode !== "read") {
+      if (before !== "read") return editor.setLive(mode === "live");
+      editor.setLive(mode === "live");
+      editor.view.requestMeasure();
+      if (!phone) editor.view.contentDOM.focus({ preventScroll: true });
+      editor.goToLine(line.current);
+    } else if (line.current > 1) {
+      const blocks = [...page.current!.querySelectorAll<HTMLElement>(".prose > [data-line]")];
+      (blocks.findLast((b) => Number(b.dataset.line) <= line.current) ?? blocks[0])?.scrollIntoView({ block: "start" });
+    }
+  }, [mode, editor]);
+  useEffect(() => {
+    const scroller = page.current;
+    if (!scroller || !editor) return;
+    const note = () => {
+      if (shownMode.current !== "read") { line.current = editor.topLine(); return; }
+      const { top } = scroller.getBoundingClientRect();
+      const first = [...scroller.querySelectorAll<HTMLElement>(".prose > [data-line]")].find((b) => b.getBoundingClientRect().bottom > top + 16);
+      line.current = scroller.scrollTop < 8 ? 1 : Number(first?.dataset.line ?? 1);
+    };
+    scroller.addEventListener("scroll", note, { passive: true });
+    return () => scroller.removeEventListener("scroll", note);
+  }, [editor]);
+  const goToHeading = (name: string) => { const found = headings(session.doc.toString()).find((h) => h.slug === namedBy(name)); if (found) editor?.goToLine(found.line); };
+  useEffect(() => { if (editor && hash && !reading) goToHeading(hash); }, [editor, hash]);
+
+  latest.current = goToHeading;
 
   const text = useMemo(() => (reading || panel === "outline" ? session.doc.toString() : ""), [session, version, reading, panel]);
   const outline = useMemo(() => (panel === "outline" ? headings(text) : []), [panel, text]);
@@ -57,15 +113,20 @@ export function NotePage({ vault, userId, session, canEdit, phone, tick, mode, s
       <button type="button" aria-label="Code" title="Code" onClick={() => wrap("`")(view)}><Icon name="code" /></button>
       <button type="button" aria-label="List" title="List" onClick={() => startLines("- ", LIST)(view)}><Icon name="list" /></button>
       <button type="button" aria-label="Task list" title="Task list" onClick={() => startLines("- [ ] ", LIST)(view)}><Icon name="task" /></button>
+      <button type="button" aria-label="Add a picture or file" title="Add a picture or file" onClick={() => picker.current?.click()}><Icon name="picture" /></button>
+      <input ref={picker} type="file" multiple hidden aria-label="Files to add" onChange={(e) => {
+        const files = [...e.target.files ?? []];
+        e.target.value = "";
+        if (files.length) void insertFiles(view, files, view.state.selection.main.to, add);
+        view.focus();
+      }} />
     </div>
   );
   const toHeading = (n: number) => {
     if (phone) setPanel("");
     if (reading) return page.current?.querySelectorAll(".prose :is(h1,h2,h3,h4,h5,h6)")[n]?.scrollIntoView({ block: "start" });
-    if (!view) return;
-    const line = view.state.doc.line(Math.min(outline[n]!.line, view.state.doc.lines));
-    view.dispatch({ selection: { anchor: line.from }, effects: EditorView.scrollIntoView(line.from, { y: "start", yMargin: 16 }) });
-    view.focus();
+    editor?.view.contentDOM.focus({ preventScroll: true });
+    editor?.goToLine(outline[n]!.line, true);
   };
 
   return (
@@ -75,7 +136,8 @@ export function NotePage({ vault, userId, session, canEdit, phone, tick, mode, s
           {!phone && tools}
           <span role="status" className={`status ${session.status}`}>{canEdit || session.status !== "saved" ? <><span className="dot" />{STATUS[session.status]}{session.message && `: ${session.message}`}</> : "You can only read this vault"}</span>
           <div className="segments" role="group" aria-label="View">
-            <button type="button" aria-pressed={!reading} onClick={() => setMode("source")}>{canEdit ? "Edit" : "Source"}</button>
+            {canEdit && <button type="button" aria-pressed={mode === "live"} onClick={() => setMode("live")}>Live</button>}
+            <button type="button" aria-pressed={mode === "source"} onClick={() => setMode("source")}>Source</button>
             <button type="button" aria-pressed={reading} onClick={() => setMode("read")}>Read</button>
           </div>
           <div className="bar-icons">
@@ -105,8 +167,8 @@ export function NotePage({ vault, userId, session, canEdit, phone, tick, mode, s
               <div className="buttons">{canEdit && <button type="button" className="button primary" onClick={() => void session.createAgain()}>Save it here again</button>}<Link className="button" href={folderUrl(vault, parentOf(session.path))}>Go to its folder</Link></div>
             </section>
           )}
-          {reading && <div className="page">{text.trim() ? <Reader vault={vault} path={session.path} text={text} hash={hash} /> : <div className="empty"><strong>This document is empty</strong>{canEdit && <span><button type="button" className="text-button" onClick={() => setMode("source")}>Start writing</button></span>}</div>}</div>}
-          <div ref={host} className="editor" hidden={reading} />
+          {reading && <div className="page">{text.trim() ? <Reader vault={vault} path={session.path} text={text} hash={hash} /> : <div className="empty"><strong>This document is empty</strong>{canEdit && <span><button type="button" className="text-button" onClick={() => setMode("live")}>Start writing</button></span>}</div>}</div>}
+          <div ref={host} className={`editor ${mode === "live" ? "prose-width" : ""}`} hidden={reading} />
         </div>
         {phone && tools}
       </div>

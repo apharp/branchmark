@@ -1,15 +1,16 @@
 import { useMemo, useRef, useState, type KeyboardEvent } from "react";
 import type { Listing } from "./api.ts";
-import { ancestors, folderUrl, join, nameOf, navigate, noteUrl, title } from "./paths.ts";
+import type { Drag } from "./drag.ts";
+import { ancestors, folderUrl, join, nameOf, navigate, noteUrl, parentOf, title } from "./paths.ts";
 import { Icon } from "./ui.tsx";
 
-export interface Item { path: string; kind: "folder" | "note" }
+export interface Item { path: string; kind: "folder" | "note" | /** A picture or another attachment. */ "file" }
 interface Row extends Item { depth: number; open: boolean }
 
 /** The folder tree. The arrow turns a folder open or shut; its name goes there. Follows the usual keys for trees. */
-export function Tree({ vault, listings, open, toggle, current, onMenu, phone }: {
+export function Tree({ vault, listings, open, toggle, current, onMenu, phone, drag }: {
   vault: string; listings: Map<string, Listing>; open: Set<string>; toggle: (path: string, open: boolean) => void;
-  current: Item | null; onMenu: (item: Item, from: HTMLElement) => void; phone: boolean;
+  current: Item | null; onMenu: (item: Item, from: HTMLElement) => void; phone: boolean; drag: Drag;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const rows = useMemo(() => {
@@ -55,12 +56,12 @@ export function Tree({ vault, listings, open, toggle, current, onMenu, phone }: 
   };
 
   return (
-    <div ref={ref} role="tree" aria-label="Files" className="tree">
+    <div ref={ref} role="tree" aria-label="Files" className="tree" {...drag.target("")}>
       {rows.map((row, i) => {
         const here = current !== null && key(row) === key(current);
         const name = row.kind === "folder" ? nameOf(row.path) : title(row.path);
         return (
-          <div key={key(row)} role="treeitem" aria-level={row.depth + 1} aria-expanded={row.kind === "folder" ? row.open : undefined} aria-selected={here} aria-label={name}
+          <div key={key(row)} {...drag.source({ path: row.path, kind: row.kind })} {...(row.kind === "folder" ? drag.target(row.path, () => { if (!row.open) toggle(row.path, true); }) : drag.target(parentOf(row.path)))} role="treeitem" aria-level={row.depth + 1} aria-expanded={row.kind === "folder" ? row.open : undefined} aria-selected={here} aria-label={name}
             tabIndex={row === tabStop ? 0 : -1} className={`row ${row.kind} ${here ? "here" : row.kind === "folder" && above.includes(row.path) ? "above" : ""}`}
             style={{ paddingLeft: row.depth * step + (row.kind === "folder" ? 0 : phone ? 40 : 24) }}
             onKeyDown={(e) => onKeyDown(e, row, i)} onFocus={() => setFocus(key(row))} onContextMenu={(e) => { e.preventDefault(); onMenu(row, e.currentTarget); }}>

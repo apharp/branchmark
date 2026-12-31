@@ -5,6 +5,7 @@ import { VaultError } from "../errors.ts";
 import { Git, blobId, type GitFile } from "../git/git.ts";
 import { compare, history, readVersion, type Version } from "./history.ts";
 import { MANY, OutsideScanner, SETTLE_MS, changeKey, keyPaths, visible, type HeldChange, type OutsideChange } from "./outside.ts";
+import { ATTACHMENTS, checkFile, isAttachment, numbered } from "./files.ts";
 import { linksBrokenBy } from "./links.ts";
 import { isHidden, isNote, locate, type Kind } from "./paths.ts";
 import { Trash, type TrashItem } from "./trash.ts";
@@ -83,6 +84,8 @@ export const revisionOf = (bytes: Uint8Array) => `sha256:${createHash("sha256").
 const readOrNull = (file: string) =>
   readFile(file).catch((e: NodeJS.ErrnoException) => { if (e.code === "ENOENT") return null; throw e; });
 
+/** What a saved file is. Only notes and attachments are ever saved. */
+const kindOf = (path: string): Kind => (isNote(path) ? "note" : "file");
 const parentOf = (path: string) => (path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "");
 const sibling = (path: string, name: string) => (parentOf(path) ? `${parentOf(path)}/${name}` : name);
 const tooLarge = () => new VaultError("LIMIT_EXCEEDED", `Notes over ${MAX_NOTE_BYTES / 1024 / 1024} MB cannot be opened or edited here.`);
@@ -157,14 +160,17 @@ export class Vault {
     return { bytes, revision: revisionOf(bytes) };
   }
 
-  /** The folders and notes directly inside a folder. An empty path means the whole vault. */
-  async list(path: string): Promise<{ folders: string[]; notes: string[] }> {
+  /** The folders, notes and attachments directly inside a folder. An empty path means the whole vault. */
+  async list(path: string): Promise<{ folders: string[]; notes: string[]; files: string[] }> {
     const at = path === "" ? { file: this.root, exists: true } : await locate(this.root, path, "folder");
     if (!at.exists) throw new VaultError("NOT_FOUND", "There is no folder at that path.");
-    const items = (await readdir(at.file, { withFileTypes: true })).filter((e) => !isHidden(e.name));
+    const items = (await readdir(at.file, { withFileTypes: true }).catch((e: NodeJS.ErrnoException) => {
+      throw e.code === "ENOENT" ? new VaultError("NOT_FOUND", "There is no folder at that path.") : e; // moved a moment ago
+    })).filter((e) => !isHidden(e.name));
     const { compare: order } = new Intl.Collator("en", { numeric: true });
     const names = (keep: typeof items) => keep.map((e) => e.name).sort((a, b) => order(a, b) || (a < b ? -1 : 1));
-    return { folders: names(items.filter((e) => e.isDirectory())), notes: names(items.filter((e) => e.isFile() && isNote(e.name))) };
+    return { folders: names(items.filter((e) => e.isDirectory())), notes: names(items.filter((e) => e.isFile() && isNote(e.name))),
+      files: names(items.filter((e) => e.isFile() && isAttachment(e.name))) };
   }
 
   /** What moving or trashing a folder would affect. Its revision must be sent back with the request. */
@@ -307,6 +313,34 @@ export class Vault {
     return this.#exclusive(() => this.#save(request, request.expected === null ? "create" : "edit"));
   }
 
+  /** Where an attachment is on disk, and what identifies its present content. */
+  async attachment(path: string) {
+    const { file, exists } = await locate(this.root, path, "file");
+    if (!exists) throw new VaultError("NOT_FOUND", "There is no file at that path.");
+    return { file };
+  }
+
+  /** The revision that moving or trashing an attachment asks for. */
+  async fileRevision(path: string) { return (await this.#examine(path, "file", null)).revision; }
+
+  /** Adds a picture or another file, under its own name or a numbered one. The same file twice is kept once. */
+  addFile({ name, bytes, actor, requestId }: Request & { name: string; bytes: Uint8Array }): Promise<{ path: string; revision: string; commit: string | null }> {
+    const clean = checkFile(name, bytes);
+    return this.#exclusive(async () => {
+      let folder = ATTACHMENTS;
+      for (let n = 1; ; n++) {
+        const path = `${folder}/${numbered(clean, n)}`;
+        const { file, exists, clash } = await locate(this.root, path, "file");
+        if (clash !== null && !clash.includes("/")) { folder = clash; n--; continue; } // the folder is there with other capitals
+        if (exists && (await stat(file)).size === bytes.length && revisionOf(await readFile(file)) === revisionOf(bytes)) return { path, revision: revisionOf(bytes), commit: null };
+        // A name that another program just removed is still in the last commit, so it is taken too.
+        if (exists || clash !== null || (await this.git.files("HEAD", path)).length) continue;
+        const { revision, commit } = await this.#save({ path, expected: null, bytes, actor, requestId }, "attach");
+        return { path, revision, commit };
+      }
+    });
+  }
+
   /** Saves an old version as a new commit. For a note that is gone, `expected` is null. */
   restoreVersion({ version, ...request }: Omit<SaveRequest, "bytes"> & { version: Version }): Promise<SaveResult> {
     return this.#exclusive(async () => {
@@ -398,9 +432,9 @@ export class Vault {
     const inode = String((await lstat(file, { bigint: true })).ino);
     const tree = await snapshot(file);
     let revision = treeRevision(tree);
-    if (kind === "note") {
+    if (kind !== "folder") {
       const bytes = await readFile(file);
-      if (blobId(bytes) !== tree.files[0]?.blob) throw new VaultError("REVISION_CONFLICT", "The note is changing. Try again.");
+      if (blobId(bytes) !== tree.files[0]?.blob) throw new VaultError("REVISION_CONFLICT", `The ${kind} is changing. Try again.`);
       revision = revisionOf(bytes);
     }
     if (expected !== null && expected !== revision)
@@ -441,7 +475,7 @@ export class Vault {
       }
       // On some disks the new name already "exists" when only its capitals change.
       const renamed = entry.action === "move" && (await locate(this.root, entry.to, entry.kind)).clash === entry.from;
-      if (entry.kind === "note" && entry.action !== "trash" && !renamed) {
+      if (entry.kind !== "folder" && entry.action !== "trash" && !renamed) {
         // A link never replaces a file, unlike a rename.
         await link(from, to).catch((e: NodeJS.ErrnoException) => { throw e.code === "EEXIST" ? alreadyThere() : e; });
         moved = true;
@@ -516,7 +550,7 @@ export class Vault {
   }
 
   async #save({ path, expected, bytes, actor, requestId = randomUUID() }: SaveRequest, operation: string, note = ""): Promise<SaveResult> {
-    const { file, exists, clash } = await locate(this.root, path, "note");
+    const { file, exists, clash } = await locate(this.root, path, operation === "attach" ? "file" : "note");
     if (clash !== null) throw new VaultError("ALREADY_EXISTS", "A name there differs only by capitals or accents.", { path: clash });
     const before = exists ? await readOrNull(file) : null;
     const oldRevision = before && revisionOf(before);
@@ -555,7 +589,7 @@ export class Vault {
         swapped = true;
       } else {
         await link(temp, file).catch((e: NodeJS.ErrnoException) => {
-          if (e.code === "EEXIST") throw new VaultError("ALREADY_EXISTS", "A note already exists at that path.");
+          if (e.code === "EEXIST") throw new VaultError("ALREADY_EXISTS", "Something already exists at that path.");
           throw e;
         });
         swapped = true;
@@ -659,7 +693,7 @@ export class Vault {
       if ("action" in entry) { await this.#recoverItem(entry); continue; }
       const head = await this.git.text(["rev-parse", "--verify", `${entry.branch}^{commit}`]);
       if (await this.git.isAncestor(entry.commit, head)) { await this.#close(entry); continue; }
-      const now = await readOrNull((await locate(this.root, entry.path, "note")).file);
+      const now = await readOrNull((await locate(this.root, entry.path, kindOf(entry.path))).file);
       const revision = now && revisionOf(now);
       if (head === entry.parent && revision === entry.newRevision) await this.#finish(entry);
       else if (head === entry.parent && revision === entry.oldRevision) await this.#close(entry);

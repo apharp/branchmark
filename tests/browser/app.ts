@@ -16,16 +16,25 @@ export const NOTES: Record<string, string> = {
   "Projects.md": "A note named like a folder.\n",
 };
 
-export interface App { url: string; folder: string; disk: (path: string) => string; write: (path: string, text: string) => void }
+export interface App { url: string; folder: string; disk: (path: string) => string; write: (path: string, text: string | Uint8Array) => void }
 
 const freePort = () => new Promise<number>((resolve) => { const s = createServer().listen(0, "127.0.0.1", () => { const { port } = s.address() as { port: number }; s.close(() => resolve(port)); }); });
 
-export const test = base.extend<{ app: App; vault: { id: string; api: (method: string, path: string, body?: object) => Promise<any> } }>({
+export interface Vault { id: string; api: (method: string, path: string, body?: object) => Promise<any> }
+
+export const test = base.extend<{ app: App; vault: Vault }>({
+  /** No page may have an unexpected error. */
+  page: async ({ page }, use) => {
+    const errors: string[] = [];
+    page.on("pageerror", (e) => errors.push(e.stack ?? e.message));
+    await use(page);
+    expect(errors).toEqual([]);
+  },
   /** A new server with sample notes in a folder that is not a vault yet. */
   app: async ({}, use) => {
     const top = mkdtempSync(join(tmpdir(), "branchmark-"));
     const folder = join(top, "home", "Sample notes");
-    const write = (path: string, text: string) => { mkdirSync(dirname(join(folder, path)), { recursive: true }); writeFileSync(join(folder, path), text); };
+    const write = (path: string, text: string | Uint8Array) => { mkdirSync(dirname(join(folder, path)), { recursive: true }); writeFileSync(join(folder, path), text); };
     for (const [path, text] of Object.entries(NOTES)) write(path, text);
     mkdirSync(join(folder, "Empty"));
     const port = await freePort();
@@ -55,4 +64,6 @@ export const test = base.extend<{ app: App; vault: { id: string; api: (method: s
 
 /** The editor's text box. */
 export const editor = (page: Page) => page.locator(".cm-content");
+/** Changes how an open note is shown. */
+export const show = (page: Page, view: "Live" | "Source" | "Read") => page.getByRole("group", { name: "View" }).getByRole("button", { name: view, exact: true }).click();
 export { expect, PASSWORD };

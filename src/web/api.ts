@@ -1,6 +1,6 @@
 export interface User { id: string; username: string; admin: boolean }
 export interface VaultInfo { id: string; name: string; access: "read" | "edit" }
-export interface Listing { folders: string[]; notes: string[] }
+export interface Listing { folders: string[]; notes: string[]; /** Pictures and other attachments. */ files: string[] }
 export interface Version { commit: string; path: string }
 export interface HistoryEntry extends Version {
   action: "created" | "edited" | "moved" | "deleted" | "restored"; previous: Version | null; time: string; author: string;
@@ -19,11 +19,11 @@ export const messageOf = (error: unknown) => (error instanceof ApiError ? error.
 /** Sent when the server says nobody is signed in any more. */
 export const signedOut = new EventTarget();
 
-export async function api<T = void>(method: "GET" | "POST" | "PATCH" | "DELETE", url: string, body?: object): Promise<T> {
+export async function api<T = void>(method: "GET" | "POST" | "PATCH" | "DELETE", url: string, body?: object | Blob): Promise<T> {
   let reply: Response;
   let data: any = null;
   try {
-    reply = await fetch(`/api${url}`, { method, ...(body && { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }) });
+    reply = await fetch(`/api${url}`, { method, ...(body && (body instanceof Blob ? { headers: { "Content-Type": "application/octet-stream" }, body } : { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })) });
     const text = await reply.text();
     if (text) data = JSON.parse(text);
   } catch { throw new ApiError("OFFLINE", "The server cannot be reached."); }
@@ -32,3 +32,11 @@ export async function api<T = void>(method: "GET" | "POST" | "PATCH" | "DELETE",
   throw new ApiError(data?.error?.code ?? "IO_ERROR", data?.error?.message ?? "Something went wrong on the server.", data?.error?.details);
 }
 export const query = (params: Record<string, string | number>) => `?${new URLSearchParams(Object.entries(params).map(([k, v]) => [k, String(v)]))}`;
+
+/** Adds a picture or another file to the vault. Returns where it was put. */
+export const addFile = async (vault: string, file: File) => {
+  // Browsers call every pasted picture "image.png".
+  const day = new Date().toLocaleDateString("sv"); // year-month-day
+  const name = /^image\.\w+$/i.test(file.name) ? file.name.replace(/^image/i, `Pasted ${day}`) : file.name;
+  return { name, ...await api<{ path: string }>("POST", `/vaults/${vault}/attachments${query({ name })}`, file.slice(0, file.size, "application/octet-stream")) };
+};

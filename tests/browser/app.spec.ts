@@ -1,6 +1,6 @@
 import { existsSync, readdirSync, renameSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { NOTES, PASSWORD, editor, expect, test } from "./app.ts";
+import { NOTES, PASSWORD, editor, expect, show, test } from "./app.ts";
 
 const STORY = "Projects/The Sacred Divide/Story Bible.md";
 const at = (path: string) => path.split("/").map(encodeURIComponent).join("/");
@@ -46,7 +46,7 @@ test("browsing: drill down, tree, breadcrumbs, Back and keyboard, without changi
   }
   await expect(main.locator(".children li")).toHaveCount(1);
   await main.getByRole("link", { name: "Deep" }).click();
-  await expect(page.locator(".prose")).toHaveText("deep down");
+  await expect(editor(page)).toHaveText("deep down");
   await expect(page.getByRole("treeitem", { name: "Deep" })).toHaveAttribute("aria-selected", "true");
   await page.goBack();
   await expect(main.getByRole("heading", { name: "six" })).toBeVisible();
@@ -76,13 +76,14 @@ test("reading: formatted, links work, and nothing in a note can run or load", as
   const elsewhere: string[] = [];
   page.on("request", (r) => { if (!r.url().startsWith(app.url) && !r.url().startsWith("data:")) elsewhere.push(r.url()); });
   await page.goto(`${app.url}/v/${vault.id}/${at(STORY)}`);
-  const prose = page.locator(".prose");
+  await show(page, "Read");
+  const prose = page.getByRole("article");
   await expect(prose.getByRole("heading", { name: "Story Bible" })).toBeVisible();
   await expect(prose.locator(".properties")).toHaveText("statusdrafttagsworld, reference");
   await expect(prose.locator("strong")).toHaveText("Sacred Divide");
   await expect(prose.getByRole("checkbox").first()).toBeChecked();
   await expect(prose.locator("pre .tok-keyword")).toHaveText("const");
-  await expect(prose.locator(".picture")).toHaveText("Picture: map");
+  await expect(prose.locator(".picture")).toHaveText("Picture on another site: map");
   await page.getByRole("button", { name: "Outline" }).click();
   await expect(page.getByRole("complementary", { name: "Outline" }).locator(".outline button")).toHaveText(["Story Bible", "Ground rules"]);
   await prose.getByRole("link", { name: "timeline" }).click();
@@ -94,7 +95,7 @@ test("reading: formatted, links work, and nothing in a note can run or load", as
 
 test("editing changes one line, keeps mixed line endings, and saves on its own", async ({ app, page, vault }) => { // T02, T19
   await page.goto(`${app.url}/v/${vault.id}/Mixed.md`);
-  await page.getByRole("button", { name: "Edit" }).click();
+  await show(page, "Source");
   await expect(editor(page)).toContainText("third");
   expect(app.disk("Mixed.md")).toBe(NOTES["Mixed.md"]);
   await page.locator(".cm-line", { hasText: "second" }).click();
@@ -132,11 +133,12 @@ test("an AI edit appears in an open note, conflicts keep both texts, and History
     await call("edit_note", { path: STORY, expected_revision: revision, operation: "find_replace", find_text, replacement });
   };
   await page.goto(`${app.url}/v/${vault.id}/${at(STORY)}`);
-  await expect(page.locator(".prose")).toContainText("is a ridge");
+  await show(page, "Read");
+  await expect(page.getByRole("article")).toContainText("is a ridge");
   await ai("is a ridge", "is a long ridge");
-  await expect(page.locator(".prose")).toContainText("is a long ridge");
+  await expect(page.getByRole("article")).toContainText("is a long ridge");
 
-  await page.getByRole("button", { name: "Edit" }).click();
+  await show(page, "Live");
   await page.locator(".cm-line", { hasText: "Draw the map" }).click();
   await page.keyboard.press("End");
   await page.keyboard.type(" soon");
@@ -164,7 +166,6 @@ test("an AI edit appears in an open note, conflicts keep both texts, and History
 
 test("text survives a lost connection and a closed page", async ({ app, page, vault, context }) => {
   await page.goto(`${app.url}/v/${vault.id}/Projects.md`);
-  await page.getByRole("button", { name: "Edit" }).click();
   await editor(page).click();
   await context.setOffline(true);
   await page.keyboard.press("ControlOrMeta+a");
@@ -202,7 +203,7 @@ test("files: create, rename with a link warning, duplicate, move, trash and undo
   await expect(page.getByRole("treeitem", { name: "Dates" })).toBeVisible();
   await actions("Dates", "Duplicate");
   await expect(page).toHaveURL(/Dates%20copy\.md$/);
-  await expect(editor(page)).toContainText("# Timeline");
+  await expect(editor(page)).toContainText("The river road opens");
   expect(app.disk(`${base}/Dates copy.md`)).toBe(NOTES[`${base}/Timeline.md`]);
 
   // Moving the folder around an open note with new text keeps both together.
@@ -242,17 +243,17 @@ test("search finds text, highlights it and opens the note with its folders", asy
   await expect(page.getByRole("option")).toHaveCount(1);
   await expect(page.locator("mark")).toHaveText("crossing");
   await page.keyboard.press("Enter");
-  await expect(page.locator(".prose")).toContainText("Knows every crossing");
+  await expect(editor(page)).toContainText("Knows every crossing");
   await expect(page.getByRole("treeitem", { name: "Protagonist" })).toBeVisible();
   expect(vault.id).toBeTruthy();
 });
 
 test("changes by other programs show up, and deletions wait for a decision", async ({ app, page, vault }) => { // T08
   await page.goto(`${app.url}/v/${vault.id}/Projects.md`);
-  await expect(page.locator(".prose")).toContainText("named like a folder");
+  await expect(editor(page)).toContainText("named like a folder");
   app.write("Projects.md", "Changed in another app.\n");
   app.write("Fresh.md", "new\n");
-  await expect(page.locator(".prose")).toContainText("Changed in another app", { timeout: 12_000 });
+  await expect(editor(page)).toContainText("Changed in another app", { timeout: 12_000 });
   await expect(page.getByRole("treeitem", { name: "Fresh" })).toBeVisible();
   rmSync(join(app.folder, "Überblick – été.md"));
   await expect(page.getByText("1 change made outside Branchmark needs your decision.")).toBeVisible({ timeout: 12_000 });
@@ -262,7 +263,7 @@ test("changes by other programs show up, and deletions wait for a decision", asy
   expect(app.disk("Überblick – été.md")).toBe(NOTES["Überblick – été.md"]);
   // A note removed elsewhere while open says so.
   await page.goto(`${app.url}/v/${vault.id}/${at("one/two/three/four/five/six/Deep.md")}`);
-  await expect(page.locator(".prose")).toHaveText("deep down");
+  await expect(editor(page)).toHaveText("deep down");
   renameSync(join(app.folder, "one/two/three/four/five/six/Deep.md"), join(app.folder, "gone.txt"));
   await expect(page.getByText("This note was moved or deleted elsewhere")).toBeVisible({ timeout: 12_000 });
 });
@@ -288,9 +289,8 @@ test.describe("on a phone", () => {
     await page.goto(`${app.url}/v/${vault.id}/Projects/`);
     await page.getByRole("button", { name: "Files" }).click();
     await page.getByRole("treeitem", { name: "Mixed" }).getByRole("button", { name: "Mixed", exact: true }).click();
-    await expect(page.locator(".prose")).toContainText("second");
+    await expect(editor(page)).toContainText("second");
     await expect(page.getByRole("tree")).toHaveCount(0);
-    await page.getByRole("button", { name: "Edit" }).click();
     await expect(page.getByRole("toolbar", { name: "Formatting" })).toBeVisible();
     await page.evaluate(() => localStorage.setItem("branchmark:panel", "history"));
     await page.reload();
