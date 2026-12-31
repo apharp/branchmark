@@ -71,16 +71,27 @@ New saves are sent within about half a minute. Branchmark never overwrites or de
 
 ## Back up
 
+### Every night
+
+An administrator can turn on nightly backups under Settings, Server, and choose the time and how many to keep. They go to `BACKUP_DIR`. The first one is made at once, so that a mistake shows straight away.
+
+- If the server is off at that time, the backup is made when it is on again.
+- When one fails, administrators see a notice in the app, and it is tried again every hour.
+- Only older nightly backups are deleted. Ones made with the command below stay until you remove them.
+- Without Docker, set `BACKUP_TO` to an existing folder outside the vaults and the state folder. An older `compose.yaml` needs the line `BACKUP_TO: /backup` under `environment`.
+
+### By hand
+
 ```bash
 docker compose exec branchmark node src/server/admin.ts backup /backup 7
 ```
 
-This makes a new folder in `BACKUP_DIR` with every vault, its whole history, its trash, the accounts and the API tokens. The number is how many backups to keep. Leave it out to keep all.
+This makes a new folder in `BACKUP_DIR` with every vault, its whole history, its trash, the accounts and the API tokens. The number is how many backups to keep, nightly ones included. Leave it out to keep all.
 
 - It is safe while Branchmark runs. Saves wait while their vault is copied, usually for a few seconds.
 - The notes are ordinary files under `vaults`, readable without Branchmark.
 - If a vault cannot be read, the others are still backed up, the command says which one is missing and ends with an error, and no older backup is removed.
-- Nothing runs it for you. Schedule it, for example just before a nightly Kopia snapshot of `BACKUP_DIR`.
+- If another program copies `BACKUP_DIR` elsewhere, such as Kopia, let it run after the nightly backup.
 - Backups are not encrypted. They hold your notes, password hashes and token hashes. Keep a copy on another device.
 - The keys for Git copies are left out. After restoring, turn each copy off and set it up again.
 - Copying the live vault and state folders with another tool can catch a change halfway. Copy a backup instead.
@@ -95,7 +106,7 @@ Restoring only works into empty folders, so it cannot replace anything.
 4. Start it: `docker compose up -d`.
 
 - The backup is checked first. A damaged one is refused.
-- Everyone has to sign in again. API tokens work, including any you revoked after the backup was made, so look through them under Settings.
+- Everyone has to sign in again. API tokens work, including any you revoked after the backup was made, so look through them under Settings. AI apps that were connected by signing in may have to be connected again.
 - A folder you had opened in place comes back inside the vault folder. Its original address is not touched.
 
 To get back one note, use History, Recent changes or the trash in the app instead.
@@ -104,6 +115,8 @@ To get back one note, use History, Recent changes or the trash in the app instea
 
 1. Make a backup.
 2. If `.env` names a `VERSION`, change it. Then run `docker compose pull` and `docker compose up -d`. If you build it yourself, get the new source and run `docker compose build --pull` instead of the first command.
+
+From 2.1 to 2.2, download `compose.yaml` again as well, or add `BACKUP_TO: /backup` under `environment` in yours. Without it everything else works, but nightly backups cannot be turned on. API tokens you already have keep working, and cannot move or delete. For that, make a new one.
 
 The account database upgrades itself at the first start. An older version refuses a newer database, so going back means restoring the backup. The search index rebuilds itself.
 
@@ -128,7 +141,7 @@ If you build it yourself, rebuild now and then even without a new version, to pi
 ## Limits
 
 - **Not tested:** Safari, Firefox, phones, screen readers, a real power cut, and AI apps other than Claude Code and the standard MCP clients.
-- **AI apps that need a sign-in page** (OAuth) instead of a token, such as ChatGPT, cannot connect. See [Connect AI apps](ai-apps.md#chatgpt).
+- **AI apps** can connect by signing in or with a token, but not every app can do either. See [Connect AI apps](ai-apps.md).
 - **Other programs** may edit the same files. If one writes at the very moment Branchmark does, its change can be lost. The gap is a few milliseconds.
 - **Links:** a move or rename in Branchmark updates links in other notes. A move by another program does not, but Broken links in the vault menu lists what stopped working. Notes over 2 MB are not checked.
 - **Sizes:** notes open up to 2 MB. Added files can be up to 25 MB. A folder with over 100,000 items cannot be opened as a vault.

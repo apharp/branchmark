@@ -1,5 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
 import type { Site } from "./app.tsx";
+import { keepRequest } from "./connect.tsx";
 import { api, messageOf, query, signedOut, type VaultInfo } from "./api.ts";
 import { folderUrl, join, navigate } from "./paths.ts";
 import { Field, Form, Icon, ago, count } from "./ui.tsx";
@@ -37,7 +38,7 @@ export function SignIn({ done, provider, notice }: { done: () => Promise<void>; 
   return (
     <Page title="Sign in">
       {notice && <p className="notice" role="status">{notice}</p>}
-      {provider && <Form submit={`Sign in with ${provider}`} action={async () => { location.assign((await api<{ url: string }>("POST", "/oidc/start")).url); }}><p className="muted">Or use your password below.</p></Form>}
+      {provider && <Form submit={`Sign in with ${provider}`} action={async () => { const { url } = await api<{ url: string }>("POST", "/oidc/start"); keepRequest(); location.assign(url); }}><p className="muted">Or use your password below.</p></Form>}
       <Form submit="Sign in" action={async () => { await api("POST", "/session", { username, password }); await done(); }}>
         <Field label="Username" value={username} onChange={(e) => setUsername(e.target.value)} autoComplete="username" autoCapitalize="none" spellCheck={false} autoFocus required />
         <Field label="Password" type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="current-password" required />

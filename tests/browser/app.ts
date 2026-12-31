@@ -44,8 +44,10 @@ export const test = base.extend<{ app: App; vault: Vault; serverEnv: Record<stri
     // With IMAGE set, the same tests run against a built container image instead of the source.
     const image = process.env.IMAGE;
     if (image) for (const own of ["vaults", "state"]) mkdirSync(join(top, own));
+    // Chrome on Linux drops what it is loading when a network interface comes or goes, as with every container that has its own (ERR_NETWORK_CHANGED).
+    const network = process.platform === "linux" ? ["--network", "host", "-e", "HOST=127.0.0.1", "-e", `PORT=${port}`] : ["-p", `127.0.0.1:${port}:8080`];
     const server = image ? spawn("docker", ["run", "--rm", "--init", "--read-only", "--tmpfs", "/tmp", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--user", `${process.getuid!()}:${process.getgid!()}`,
-      "-p", `127.0.0.1:${port}:8080`, "-v", `${top}/vaults:/vault`, "-v", `${top}/state:/state`, "-v", `${top}/home:/data/home`, "-e", "OPEN_FROM=/data/home", "-e", `BASE_URL=${url}`, ...Object.entries(serverEnv).flatMap(([k, v]) => ["-e", `${k}=${v}`]), image])
+      ...network, "-v", `${top}/vaults:/vault`, "-v", `${top}/state:/state`, "-v", `${top}/home:/data/home`, "-e", "OPEN_FROM=/data/home", "-e", `BASE_URL=${url}`, ...Object.entries(serverEnv).flatMap(([k, v]) => ["-e", `${k}=${v}`]), image])
       : spawn(process.execPath, ["src/server/main.ts"], { env: { ...process.env, ...serverEnv, VAULT_ROOT: join(top, "vaults"), STATE_ROOT: join(top, "state"), OPEN_FROM: join(top, "home"), BASE_URL: url, PORT: String(port), HOST: "127.0.0.1" } });
     let output = "";
     for (const stream of [server.stdout, server.stderr]) stream.on("data", (c) => { output += c; });

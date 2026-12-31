@@ -59,6 +59,15 @@ Two risks remain:
 - If another program writes at the very moment Branchmark saves, within a few milliseconds, its change can be lost.
 - Branchmark cannot see text that is still unsaved in the other program.
 
+## Turning it off
+
+If only Branchmark changes the notes in a vault, its owner can turn off **Allow outside edits** under Settings, Vaults, Manage. It is on for every vault at first.
+
+- Branchmark then stops checking the folder every few seconds. On the Mac it was built on, one check took 0.02 seconds for 1,000 notes and 0.09 for 10,000. A slow or network disk takes longer.
+- A change made by another program anyway is never overwritten. It is not recorded by itself either: it waits until someone who can edit the vault accepts it, and until then that note cannot be saved, moved or deleted here.
+- Branchmark still looks when you open the vault and when something in it changes, so the banner may appear later than before.
+- Turned on again, it records what changed meanwhile by the usual rules.
+
 ## Links
 
 Branchmark updates links in other notes only for moves made in Branchmark. After a move by another program, that program has to update them, as Obsidian can. **Broken links** in the vault menu lists any that no longer work. Links like `[[Note]]` follow Obsidian's rules, so they lead to the same note in both.

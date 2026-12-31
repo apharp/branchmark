@@ -17,7 +17,7 @@ export async function loadWeb(folder: string) {
     }
   return (request: FastifyRequest, reply: FastifyReply) => {
     const path = request.url.split("?")[0]!;
-    if ((request.method !== "GET" && request.method !== "HEAD") || /^\/(api|mcp)(\/|$)/.test(path)) return null;
+    if ((request.method !== "GET" && request.method !== "HEAD") || /^\/(api|mcp|oauth|\.well-known)(\/|$)/.test(path) && path !== "/oauth/authorize") return null;
     const file = path === "/index.html" ? undefined : files.get(path);
     if (!file && path.startsWith("/assets/")) return null;
     if (path.startsWith("/assets/")) reply.header("Cache-Control", "public, max-age=31536000, immutable"); // their names change with their content

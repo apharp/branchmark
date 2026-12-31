@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { createApp } from "../../src/server/http/app.ts";
+import type { ReadClient } from "../../src/server/auth/clients.ts";
 import { Accounts } from "../../src/server/auth/accounts.ts";
 import type { OidcConfig } from "../../src/server/config.ts";
 import type { RemoteOptions } from "../../src/server/vault/remote.ts";
@@ -45,11 +46,11 @@ export const ORIGIN = "https://notes.example.com";
 export const PASSWORD = "correct horse battery";
 
 /** The whole server over an empty installation. Unexpected errors are collected, so tests can check there were none. */
-export async function makeServer(limits?: { all: number; signIn: number }, setupCode: string | null = null, { oidc = null, remote }: { oidc?: OidcConfig | null; remote?: RemoteOptions } = {}) {
+export async function makeServer(limits?: { all: number; signIn: number }, setupCode: string | null = null, { oidc = null, remote, readClient, web = null }: { oidc?: OidcConfig | null; remote?: RemoteOptions; readClient?: ReadClient; web?: string | null } = {}) {
   const site = makeSite(remote);
   const errors: unknown[] = [];
   const app = await createApp({ origin: ORIGIN, hosts: ["notes.example.com", "127.0.0.1"], trustedProxies: [], oidc }, site.accounts, site.vaults,
-    (_, error) => { errors.push(error); }, limits ?? { all: 100_000, signIn: 100_000 }, { setupCode });
+    (_, error) => { errors.push(error); }, limits ?? { all: 100_000, signIn: 100_000 }, { setupCode, readClient, web });
   return { ...site, app, errors, close: async () => { await app.close(); await site.vaults.close(); site.accounts.close(); } };
 }
 

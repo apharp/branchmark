@@ -10,6 +10,8 @@ export interface Config {
   trustedProxies: string[];
   /** Folders whose subfolders an administrator may open as vaults. */
   openFrom: string[];
+  /** Where nightly backups go, if anywhere. */
+  backups: string | null;
   /** Whether only this computer can reach the app, so the first visitor may set it up without a code. */
   local: boolean;
   /** Another way to sign in, such as Pocket ID, if one is set up. */
@@ -43,5 +45,6 @@ export function readConfig(env: Record<string, string | undefined>): Config {
   const oidc = provider && clientId ? { issuer: provider, clientId, clientSecret: env.OIDC_CLIENT_SECRET?.trim() || null, name: env.OIDC_NAME?.trim() || "single sign-on" } : null;
   return { oidc, vaults, state, host: env.HOST?.trim() || "127.0.0.1", port, origin: url.origin,
     hosts: [url.hostname, ...list("ALLOWED_HOSTS")], trustedProxies: list("TRUSTED_PROXIES"),
+    backups: env.BACKUP_TO?.trim() ? resolve(env.BACKUP_TO.trim()) : null,
     openFrom: list("OPEN_FROM").map((p) => resolve(p)), local: LOOPBACK.includes(url.hostname) };
 }

@@ -6,6 +6,7 @@ import { VaultError } from "../errors.ts";
 import { applyChangeSet, type ChangeSetJson } from "../edits/changeset.ts";
 import { editNote, readText } from "../notes.ts";
 import { MAX_FILE_BYTES } from "../vault/files.ts";
+import type { Nightly } from "../nightly.ts";
 import type { Vaults } from "../vault/vaults.ts";
 import type { VaultEvent } from "../vault/vault.ts";
 import { sendAttachment } from "./attachments.ts";
@@ -29,7 +30,7 @@ const HEARTBEAT_MS = 25_000;
 const MAX_BEHIND = 1024 * 1024;
 
 /** The web app's API. Every vault route names its vault, and access is checked again on each request. */
-export function registerVaultRoutes(api: FastifyInstance, accounts: Accounts, vaults: Vaults) {
+export function registerVaultRoutes(api: FastifyInstance, accounts: Accounts, vaults: Vaults, nightly: Nightly | null) {
   const vaultId = (request: FastifyRequest) => input(z.object({ vault: id }), request.params).vault;
   const caller = (request: FastifyRequest) => ({ userId: userOf(request).id });
   const actor = (request: FastifyRequest) => ({ kind: "web", name: userOf(request).username, userId: userOf(request).id }) as const;
@@ -37,7 +38,7 @@ export function registerVaultRoutes(api: FastifyInstance, accounts: Accounts, va
   const writer = (request: FastifyRequest) => vaults.open(caller(request), vaultId(request), "edit");
 
   const me = (request: FastifyRequest) => userOf(request).id;
-  const shown = (request: FastifyRequest, { id, name, access, ownerId, ownerName }: VaultInfo) => ({ id, name, access, owner: ownerId === me(request), ownerName });
+  const shown = (request: FastifyRequest, { id, name, access, ownerId, ownerName, outside }: VaultInfo) => ({ id, name, access, owner: ownerId === me(request), ownerName, outside });
   api.get("/vaults", async (request) => ({ vaults: accounts.vaultsFor(me(request)).map((v) => shown(request, v)) }));
   api.post("/vaults", async (request, reply) => {
     const { name } = input(z.strictObject({ name: z.string().max(400) }), request.body);
@@ -57,8 +58,8 @@ export function registerVaultRoutes(api: FastifyInstance, accounts: Accounts, va
 
   api.get("/tokens", async (request) => ({ tokens: accounts.tokensFor(userOf(request).id) }));
   api.post("/tokens", async (request, reply) => {
-    const body = input(z.strictObject({ vaultId: id, name: z.string().max(400), access: access.default("read"), days: z.number().int().min(1).max(3650).nullable().default(null) }), request.body);
-    return reply.code(201).send(accounts.createToken(userOf(request).id, body.vaultId, body.name, body.access, body.days));
+    const body = input(z.strictObject({ vaultId: id, name: z.string().max(400), access: access.default("read"), files: z.boolean().default(false), days: z.number().int().min(1).max(3650).nullable().default(null) }), request.body);
+    return reply.code(201).send(accounts.createToken(userOf(request).id, body.vaultId, body.name, body.access, body.days, { files: body.files }));
   });
   api.delete("/tokens/:id", async (request, reply) => {
     accounts.revokeToken(userOf(request).id, input(z.object({ id }), request.params).id);
@@ -70,7 +71,12 @@ export function registerVaultRoutes(api: FastifyInstance, accounts: Accounts, va
 
   // What only a vault's owner may do. Accounts checks that each time.
   api.register(async (vault) => {
-    vault.patch("/", async (request) => ({ name: accounts.renameVault(me(request), vaultId(request), input(z.strictObject({ name: z.string().max(400) }), request.body).name) }));
+    vault.patch("/", async (request) => {
+      const { name, outside, layout } = input(z.strictObject({ name: z.string().max(400).optional(), outside: z.boolean().optional(),
+        layout: z.strictObject({ templates: path, daily: path, dailyName: z.string().max(200), dailyTemplate: path.nullable() }).optional() }), request.body);
+      if (outside !== undefined) await vaults.setOutside(me(request), vaultId(request), outside);
+      return { ...(name !== undefined && { name: accounts.renameVault(me(request), vaultId(request), name) }), ...(outside !== undefined && { outside }), ...(layout && { layout: vaults.setLayout(me(request), vaultId(request), layout) }) };
+    });
     vault.delete("/", async (request, reply) => { await vaults.remove(me(request), vaultId(request)); return reply.code(204).send(); });
     vault.get("/members", async (request) => ({ members: accounts.members(me(request), vaultId(request)) }));
     vault.post("/members", async (request) => {
@@ -90,10 +96,18 @@ export function registerVaultRoutes(api: FastifyInstance, accounts: Accounts, va
     vault.delete("/remote", async (request, reply) => { await vaults.turnRemoteOff(me(request), vaultId(request)); return reply.code(204).send(); });
   }, { prefix: "/vaults/:vault" });
 
+  const administrator = (request: FastifyRequest) => { if (!userOf(request).admin) throw new VaultError("PERMISSION_DENIED", "Only an administrator can see how the server is doing."); };
+  api.get("/status/nightly", async (request) => { administrator(request); return { nightly: nightly?.status() ?? null }; });
+  api.patch("/status/nightly", async (request) => {
+    administrator(request);
+    const settings = input(z.strictObject({ on: z.boolean(), at: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, "Use a time such as 03:00."), zone: z.string().min(1).max(100), keep: z.number().int().min(1).max(365) }), request.body);
+    if (!nightly) throw new VaultError("INVALID_INPUT", "This server cannot make nightly backups.");
+    return { nightly: nightly.set(settings) };
+  });
   api.get("/status", async (request) => {
-    if (!userOf(request).admin) throw new VaultError("PERMISSION_DENIED", "Only an administrator can see how the server is doing.");
+    administrator(request);
     const backup = accounts.fact("backup");
-    return { version: VERSION, started: new Date(Date.now() - process.uptime() * 1000).toISOString(), backup: backup && JSON.parse(backup) as LastBackup, users: accounts.users().filter((u) => !u.disabled).length,
+    return { version: VERSION, started: new Date(Date.now() - process.uptime() * 1000).toISOString(), backup: backup && JSON.parse(backup) as LastBackup, nightly: nightly?.status() ?? null, users: accounts.users().filter((u) => !u.disabled).length,
       ...await vaults.health(me(request)) };
   });
 
@@ -152,6 +166,11 @@ export function registerVaultRoutes(api: FastifyInstance, accounts: Accounts, va
     });
     vault.get("/links/back", async (request) => (await reader(request)).links.backlinks(input(z.strictObject({ path }), request.query).path));
     vault.get("/links/broken", async (request) => (await reader(request)).links.broken());
+
+    vault.get("/templates", async (request) => vaults.layout(caller(request), vaultId(request)));
+
+    vault.get("/tags", async (request) => (await reader(request)).links.tags());
+    vault.get("/tags/notes", async (request) => ({ notes: await (await reader(request)).links.tagged(input(z.strictObject({ tag: z.string().max(1000) }), request.query).tag) }));
 
     const item = { path, kind, expected: revision };
     vault.post("/move", async (request) => (await writer(request)).move({ ...input(z.strictObject({ ...item, to: path, links: z.boolean().default(true) }), request.body), actor: actor(request) }));

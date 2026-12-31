@@ -126,6 +126,8 @@ async function writeDurably(file: string, data: Uint8Array | string, mode = 0o64
 export class Vault {
   readonly root: string;
   readonly git: Git;
+  /** Whether outside edits are looked for and recorded. When they are not, they all wait for a person, and are still never overwritten. */
+  recordsOutside = true;
   #pending: string;
   #work: string;
   /** Held during every change, so a backup by another process never copies half of one. */
@@ -266,7 +268,8 @@ export class Vault {
   }
 
   /** Records settled outside changes as one commit. Deletions and large batches wait for acceptOutside(). */
-  recordOutside(now = Date.now()): Promise<{ commit: string | null; recorded: OutsideChange[]; held: HeldChange[] }> {
+  async recordOutside(now = Date.now()): Promise<{ commit: string | null; recorded: OutsideChange[]; held: HeldChange[] }> {
+    if (!this.recordsOutside) return { commit: null, recorded: [], held: [] };
     return this.#exclusive(async () => {
       const head = await this.#head();
       const { ready, held } = await this.#sortOutside(head.parent, now);
@@ -331,6 +334,7 @@ export class Vault {
     const shown = kept.filter((c) => visible(c.path) && (c.from === null || visible(c.from)));
     const held = [...hold(unsupported, "unsupported"), ...hold(changes.filter((c) => c.change === "deleted"), "deleted"),
       ...hold(kept.filter((c) => !shown.includes(c)), "hidden")];
+    if (!this.recordsOutside) return { ready: [], waiting: [], held: [...held, ...hold(shown, "off")] };
     if (shown.length > MANY) return { ready: [], waiting: [], held: [...held, ...hold(shown, "many")] };
     const settled = (c: OutsideChange) => now - this.#firstSeen.get(changeKey(c))! >= SETTLE_MS;
     return { ready: shown.filter(settled), waiting: shown.filter((c) => !settled(c)), held };
@@ -655,6 +659,10 @@ export class Vault {
     return { path, commit };
   }
 
+  #dirty(what: string, details?: Record<string, unknown>) {
+    return new VaultError("REPO_DIRTY", `${what} ${this.recordsOutside ? "It is recorded once it stops changing, or when you accept it." : "This vault does not record such changes by itself, so someone has to accept it in the web app first."}`, details);
+  }
+
   #exclusive<T>(work: () => Promise<T>): Promise<T> {
     const run = this.#tail.then(async () => {
       const unlock = await waitForLock(this.#lock, MAX_WAIT_MS);
@@ -687,7 +695,7 @@ export class Vault {
     const onDisk = new Map(tree.files.map((f) => [f.path ? `${path}/${f.path}` : path, f]));
     const changed = files.filter((f) => onDisk.get(f.path)?.blob !== f.blob || (onDisk.get(f.path)?.type === "link") !== (f.mode === "120000"));
     if (changed.length)
-      throw new VaultError("REPO_DIRTY", "Something here was changed outside Branchmark. It is recorded once it stops changing, or when you accept it.", { paths: changed.map((f) => f.path) });
+      throw this.#dirty("Something here was changed outside Branchmark.", { paths: changed.map((f) => f.path) });
     const tracked: Record<string, string> = Object.fromEntries(files.map((f) => [f.path.slice(path.length + 1), f.mode]));
     return { file, inode, tree, revision, files, tracked, ...head };
   }
@@ -700,7 +708,7 @@ export class Vault {
     if (clash !== null && clash !== self)
       throw new VaultError("ALREADY_EXISTS", "A name there differs only by capitals or accents.", { path: clash });
     if ((await this.git.files("HEAD", path)).length)
-      throw new VaultError("REPO_DIRTY", "Something at that path was removed outside Branchmark. It is recorded once it stops changing, or when you accept it.");
+      throw this.#dirty("Something at that path was removed outside Branchmark.");
     return file;
   }
 
@@ -804,7 +812,7 @@ export class Vault {
     if (oldRevision === newRevision) return { changed: false, revision: newRevision, commit: parent };
     const tracked = (await this.git.files(parent, path)).find((f) => f.path === path);
     if ((tracked?.blob ?? null) !== (before && blobId(before)))
-      throw new VaultError("REPO_DIRTY", "This note was changed outside Branchmark. It is recorded once it stops changing, or when you accept it.");
+      throw this.#dirty("This note was changed outside Branchmark.");
 
     // Everything Git needs is stored before the note is touched.
     const blob = await this.git.text(["hash-object", "-w", "--no-filters", "--stdin"], { input: bytes });

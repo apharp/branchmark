@@ -6,6 +6,7 @@ import { readConfig } from "./config.ts";
 import { VaultError } from "./errors.ts";
 import { createApp } from "./http/app.ts";
 import { lockState } from "./lock.ts";
+import { Nightly } from "./nightly.ts";
 import { Vaults } from "./vault/vaults.ts";
 
 /** Never logs note content, passwords or tokens. A file error may name the file. */
@@ -25,11 +26,13 @@ async function start() {
   const web = existsSync(join(built, "index.html")) ? built : null;
   // Anyone who can reach a public address could otherwise make themselves the first user.
   const setupCode = config.local || accounts.users().length ? null : Array.from({ length: 12 }, () => "abcdefghjkmnpqrstuvwxyz23456789"[randomInt(31)]).join("");
-  const app = await createApp(config, accounts, vaults, report, undefined, { web, setupCode });
+  const nightly = new Nightly(accounts, { vaults: config.vaults, state: config.state, to: config.backups }, report);
+  const app = await createApp(config, accounts, vaults, report, undefined, { web, setupCode, nightly });
   await vaults.openAll((id, error) => report(`Vault ${id} could not be opened`, error));
   const stopWatching = vaults.watch(undefined, (id, error) => report(`Outside changes in vault ${id} could not be recorded`, error));
   const stopSending = vaults.watchRemotes((id, error) => report(`The copy of vault ${id} could not be sent`, error));
   await app.listen({ host: config.host, port: config.port });
+  const stopNightly = nightly.watch();
   console.log(`Branchmark is running at ${config.origin}`);
   if (!web) console.log("The web app is not built. Run: npm run build");
   if (!accounts.users().length) console.log(`There are no users yet. Open ${config.origin} to create the first one.${setupCode ? ` Setup code: ${setupCode}` : ""}`);
@@ -40,6 +43,7 @@ async function start() {
     stopping = true;
     stopWatching();
     stopSending();
+    stopNightly();
     await app.close();
     await vaults.close();
     accounts.close();

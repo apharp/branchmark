@@ -43,17 +43,23 @@ export function destination(vault: string, from: string, href: string): { kind: 
 
 export const settingsUrl = (vault: string, section = "") => `/settings/${vault}${section && `/${section}`}`;
 
+/** The page of one tag, or of all of them. */
+export const tagUrl = (vault: string, tag = "") => `/tags/${vault}${tag && `/${encode(tag)}`}`;
+
 export type Route =
   | { page: "folder" | "note"; vault: string; path: string }
   | { page: "trash" | "outside" | "recent" | "links"; vault: string }
+  | { page: "tags"; vault: string; tag: string }
   | { page: "settings"; vault: string; section: string }
-  | { page: "new" } | { page: "home" };
+  | { page: "new" } | { page: "connect" } | { page: "home" };
 
 export function parseRoute(pathname: string): Route {
   if (pathname === "/new") return { page: "new" };
-  const [, page, vault, rest = ""] = /^\/(v|trash|outside|recent|links|settings)\/([^/]+)(?:\/(.*))?$/.exec(pathname) ?? [];
+  if (pathname === "/oauth/authorize") return { page: "connect" };
+  const [, page, vault, rest = ""] = /^\/(v|trash|outside|recent|links|tags|settings)\/([^/]+)(?:\/(.*))?$/.exec(pathname) ?? [];
   if (!page || !vault) return { page: "home" };
   if (page === "settings") return { page, vault, section: rest };
+  if (page === "tags") { try { return { page, vault, tag: rest.split("/").map(decodeURIComponent).join("/") }; } catch { return { page, vault, tag: "" }; } }
   if (page !== "v") return { page: page as "trash", vault };
   try {
     const path = rest.split("/").map(decodeURIComponent).join("/");

@@ -373,3 +373,5 @@ mark { background: var(--ambg); color: var(--amb); font-weight: 600; }
   .bar .icon { width: 30px; }
   .bar .status { flex-basis: 90px; }
 }
+.tag, .live a.lp-tag { text-decoration: none; }
+.tag:hover, .live a.lp-tag:hover { text-decoration: underline; }

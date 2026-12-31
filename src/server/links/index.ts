@@ -5,8 +5,9 @@ import { linksBounded } from "../edits/bounded.ts";
 import { VaultError } from "../errors.ts";
 import { checkPath, fold, isHidden, isNote } from "../vault/paths.ts";
 import { MAX_NOTE_BYTES, revisionOf } from "../vault/vault.ts";
+import { tagKey } from "../../shared/tags.ts";
 import { Names, movedPath } from "./names.ts";
-import type { NoteLink } from "./parse.ts";
+import type { Connections, NoteLink } from "./parse.ts";
 
 /** One line of a note with a link in it. */
 export interface LinkLine { /** Counted from 1. */ line: number; text: string }
@@ -18,7 +19,9 @@ export interface Suggestion { path: string; /** What to write between the bracke
 export interface Rewrite { /** The note's path before the move. */ path: string; revision: string; bytes: Uint8Array; next: Uint8Array }
 export interface Plan { rewrites: Rewrite[]; /** Notes with links that cannot be updated. */ left: string[] }
 
-interface Entry { stamp: string; revision: string; /** Null when the note's links could not be worked out. */ links: NoteLink[] | null }
+interface Entry { stamp: string; revision: string; /** Null when the note's links could not be worked out. */ links: NoteLink[] | null; tags: string[] }
+/** A tag, or one above it such as `project` for `project/house`. */
+export interface TagInfo { /** As it is most often written. */ tag: string; /** How many notes have it or one below it. */ notes: number }
 
 const BATCH = 64;
 /** How long one batch of notes may take. A note that takes longer has no known links. */
@@ -28,7 +31,7 @@ const RECHECK_MS = 30_000;
 const LINE = 300;
 const gone = (e: NodeJS.ErrnoException) => { if (e.code === "ENOENT" || e.code === "ENOTDIR") return null; throw e; };
 
-/** Which note links to what, in one vault. Kept in memory and worked out again after a restart. */
+/** Which note links to what, and which tags notes have, in one vault. Kept in memory and worked out again after a restart. */
 export class LinkIndex {
   #root: string;
   #notes = new Map<string, Entry>();
@@ -75,14 +78,14 @@ export class LinkIndex {
         const stamp = [stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join();
         const old = this.#notes.get(path);
         if (old?.stamp === stamp) { known.set(path, old); return; }
-        known.set(path, { stamp, revision: "", links: null });
+        known.set(path, { stamp, revision: "", links: null, tags: [] });
         if (stat.size > MAX_NOTE_BYTES) return;
         const bytes = await readFile(join(this.#root, path)).catch(gone);
         if (bytes) try { fresh.push({ path, stamp, revision: revisionOf(bytes), text: decodeNote(bytes).text }); } catch { /* not text */ }
       }));
       if (!fresh.length) continue;
       const found = await parseAll(fresh.map((f) => f.text));
-      fresh.forEach(({ path, stamp, revision }, n) => known.set(path, { stamp, revision, links: found[n]! }));
+      fresh.forEach(({ path, stamp, revision }, n) => known.set(path, { stamp, revision, links: found[n]?.links ?? null, tags: found[n]?.tags ?? [] }));
     }
     this.#notes = known;
     this.#names = new Names(files, folders);
@@ -147,6 +150,47 @@ export class LinkIndex {
       kept.forEach((l, i) => links.push({ path, kind: l.kind, target: l.path, ...lines[i]! }));
     }
     return { links, more, unread: [...this.#notes].filter(([, e]) => e.links === null).map(([p]) => p).slice(0, limit) };
+  }
+
+  /** Every tag in the vault with those above it, in alphabetical order. */
+  async tags(): Promise<{ tags: TagInfo[]; unread: number }> {
+    await this.refresh();
+    const all = new Map<string, { notes: number; written: Map<string, number> }>();
+    for (const { tags } of this.#notes.values()) {
+      const here = new Set<string>(); // a note counts once for each tag
+      for (const tag of tags) for (let end = tag.indexOf("/"); ; end = tag.indexOf("/", end + 1)) {
+        const written = end < 0 ? tag : tag.slice(0, end);
+        const key = tagKey(written);
+        const entry = all.get(key) ?? { notes: 0, written: new Map() };
+        entry.written.set(written, (entry.written.get(written) ?? 0) + 1);
+        if (!here.has(key)) entry.notes++;
+        here.add(key);
+        all.set(key, entry);
+        if (end < 0) break;
+      }
+    }
+    const { compare } = new Intl.Collator("en", { numeric: true });
+    // Compared part by part, so that a tag comes right before those below it.
+    const order = (a: string, b: string) => { const [x, y] = [a.split("/"), b.split("/")]; for (let i = 0; i < x.length && i < y.length; i++) { const n = compare(x[i]!, y[i]!) || (x[i]! < y[i]! ? -1 : x[i]! > y[i]! ? 1 : 0); if (n) return n; } return x.length - y.length; };
+    const names = new Map<string, string>(); // a tag's first part is written like the tag above it
+    const tags = [...all].sort(([a], [b]) => order(a, b)).map(([key, { notes, written }]) => {
+      const most = [...written].reduce((a, b) => (b[1] > a[1] ? b : a))[0];
+      const above = names.get(key.slice(0, Math.max(0, key.lastIndexOf("/"))));
+      const tag = above === undefined ? most : `${above}/${most.slice(most.lastIndexOf("/") + 1)}`;
+      names.set(key, tag);
+      return { tag, notes };
+    });
+    return { tags,
+      unread: [...this.#notes.values()].filter((e) => e.links === null).length };
+  }
+
+  /** The notes that have a tag or one below it, in alphabetical order. */
+  async tagged(tag: string): Promise<string[]> {
+    const wanted = tagKey(tag);
+    await this.refresh();
+    if (!wanted) return [];
+    const { compare } = new Intl.Collator("en", { numeric: true });
+    return [...this.#notes].filter(([, { tags }]) => tags.some((t) => { const key = tagKey(t); return key === wanted || key.startsWith(`${wanted}/`); })).map(([path]) => path).sort(compare);
   }
 
   /** Files whose name or path holds every typed word, best matches first. Notes come before other files. */
@@ -222,12 +266,12 @@ export class LinkIndex {
   }
 }
 
-/** Reads the links of many notes. When a batch takes too long, each of its notes gets its own chance. */
-async function parseAll(texts: string[]): Promise<(NoteLink[] | null)[]> {
+/** Reads the links and tags of many notes. When a batch takes too long, each of its notes gets its own chance. */
+async function parseAll(texts: string[]): Promise<(Connections | null)[]> {
   try { return await linksBounded(texts, PARSE_MS); } catch (error) {
     if (!(error instanceof VaultError && error.code === "LIMIT_EXCEEDED")) throw error;
     if (texts.length === 1) return [null];
-    const found: (NoteLink[] | null)[] = [];
+    const found: (Connections | null)[] = [];
     for (const text of texts) found.push(...await parseAll([text]));
     return found;
   }

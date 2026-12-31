@@ -2,11 +2,15 @@ import rateLimit from "@fastify/rate-limit";
 import Fastify, { type FastifyInstance } from "fastify";
 import { hostHeaderValidation } from "@modelcontextprotocol/fastify";
 import type { Accounts } from "../auth/accounts.ts";
+import { clientReader, type ReadClient } from "../auth/clients.ts";
+import { OAuth } from "../auth/oauth.ts";
 import { Oidc } from "../auth/oidc.ts";
 import type { Config } from "../config.ts";
 import { VaultError, publicError, type ErrorCode } from "../errors.ts";
 import { registerMcp } from "../mcp/server.ts";
+import type { Nightly } from "../nightly.ts";
 import type { Vaults } from "../vault/vaults.ts";
+import { registerConsent, registerOAuth } from "./oauth.ts";
 import { registerSignIn } from "./session.ts";
 import { registerVaultRoutes } from "./vaults.ts";
 import { loadWeb } from "./web.ts";
@@ -24,7 +28,7 @@ export type Report = (message: string, error: unknown) => void;
 /** The whole web server: sign-in, the web app's API and MCP. */
 export async function createApp(config: Pick<Config, "origin" | "hosts" | "trustedProxies"> & Partial<Pick<Config, "oidc">>, accounts: Accounts, vaults: Vaults,
   report: Report, limits: Limits = { all: 1200, signIn: 10 },
-  { web = null, setupCode = null }: { /** The built web app's folder. */ web?: string | null; /** Asked for when the first user is created. */ setupCode?: string | null } = {}): Promise<FastifyInstance> {
+  { web = null, setupCode = null, nightly = null, readClient }: { nightly?: Nightly | null; /** Looks up who an AI app is. */ readClient?: ReadClient | undefined; /** The built web app's folder. */ web?: string | null; /** Asked for when the first user is created. */ setupCode?: string | null } = {}): Promise<FastifyInstance> {
   const app = Fastify({ bodyLimit: MAX_BODY, requestTimeout: 300_000, trustProxy: config.trustedProxies.length ? config.trustedProxies : false });
   app.removeContentTypeParser("text/plain"); // JSON only, which other sites cannot send without asking first
 
@@ -60,10 +64,13 @@ export async function createApp(config: Pick<Config, "origin" | "hosts" | "trust
   app.get("/readyz", async (_, reply) => {
     try { await vaults.check(); return { ok: true }; } catch (error) { report("Not ready", error); return reply.code(503).send({ ok: false }); }
   });
-  registerMcp(app, accounts, vaults, (error) => report("MCP", error));
+  const oauth = new OAuth(accounts, config.origin, readClient ?? clientReader(report));
+  registerOAuth(app, oauth);
+  registerMcp(app, config.origin, accounts, vaults, (error) => report("MCP", error));
   await app.register(async (api) => {
     registerSignIn(api, config.origin, accounts, limits.signIn, setupCode, config.oidc ? new Oidc(config.oidc, config.origin) : null, report);
-    registerVaultRoutes(api, accounts, vaults);
+    registerConsent(api, oauth);
+    registerVaultRoutes(api, accounts, vaults, nightly);
   }, { prefix: "/api" });
   return app;
 }

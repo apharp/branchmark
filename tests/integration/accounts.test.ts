@@ -62,7 +62,7 @@ describe("users", () => {
     expect(file).not.toContain(token);
     const again = new Accounts(state);
     expect(await again.checkPassword("andy", PASSWORD)).toEqual(user);
-    expect(again.findGrant(`Bearer ${token}`)).toEqual({ tokenId: info.id, tokenName: "Ollama", userId: user.id, vaultId: vault.id, access: "read" });
+    expect(again.findGrant(`Bearer ${token}`)).toEqual({ tokenId: info.id, tokenName: "Ollama", userId: user.id, vaultId: vault.id, access: "read", files: false });
     await new Vaults(again, root, state).open({ userId: user.id }, vault.id, "edit");
     again.close();
   });

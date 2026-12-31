@@ -1,10 +1,13 @@
 import { useEffect, useState, type ReactNode } from "react";
 import type { Site } from "./app.tsx";
-import { api, messageOf, vaultLabel, type Saving, type User, type VaultInfo } from "./api.ts";
+import { dailyPath, type Layout } from "../shared/dates.ts";
+import { api, messageOf, vaultLabel, type Nightly, type Saving, type User, type VaultInfo } from "./api.ts";
+import type { Templates } from "./daily.ts";
 import { Page } from "./pages.tsx";
 import { folderUrl, navigate, noteUrl, settingsUrl, title } from "./paths.ts";
 import { draftPaths } from "./session.ts";
 import { RemovedVaults, type Removed } from "./start.tsx";
+import { DAYS, PowerChoice, powerOf, powerText, type Power } from "./power.tsx";
 import { Dialog, Field, Form, Icon, Link, ago, count } from "./ui.tsx";
 
 type Say = (text: string) => void;
@@ -97,6 +100,7 @@ function VaultList({ site, say }: Props) {
 function OneVault({ site, vault, say }: Props) {
   const [name, setName] = useState(vault.name);
   const [ending, setEnding] = useState(false);
+  const [error, setError] = useState("");
   const back = async (text: string) => { await site.reload(); say(text); };
   if (!vault.owner) return (
     <Group title={vault.name} intro={`${vault.ownerName} shares this vault with you. You can ${vault.access === "edit" ? "read and edit" : "only read"} it.`}>
@@ -112,6 +116,11 @@ function OneVault({ site, vault, say }: Props) {
           <Field label="Name" value={name} onChange={(e) => setName(e.target.value)} required maxLength={100} hint="Its folder on the server keeps its name." />
         </Form>
       </Group>
+      <Group title="Edits by other programs"><Problem text={error} />
+        <label className="check"><input type="checkbox" checked={vault.outside} onChange={(e) => { setError(""); void api("PATCH", `/vaults/${vault.id}`, { outside: e.target.checked }).then(() => back("Changed."), (x) => setError(messageOf(x))); }} />Allow outside edits</label>
+        <p className="muted small">Branchmark looks for changes made by Obsidian, sync tools and other programs every few seconds, and records them. Turn it off if only Branchmark changes these notes, which saves that work. A change made anyway is never overwritten: it waits until you accept it.</p>
+      </Group>
+      <NoteLayout key={`layout:${vault.id}`} vault={vault} say={say} />
       <People site={site} vault={vault} say={say} />
       <GitCopy key={vault.id} vault={vault} say={say} />
       <Group title="Remove this vault" intro="It disappears from Branchmark for everyone. No file is deleted, and you can put it back under Vaults.">
@@ -120,6 +129,30 @@ function OneVault({ site, vault, say }: Props) {
       {ending && <Dialog title={`Remove “${vault.name}”?`} onClose={() => setEnding(false)}><Form submit="Remove" danger cancel={() => setEnding(false)} action={async () => { await api("DELETE", `/vaults/${vault.id}`); await back(`${vault.name} was removed. You can put it back in Settings.`); }}>
         <p>Its notes and history stay on the server. Until you put it back, nobody can open it, its API tokens stop working, and nothing is copied to its Git repository.</p></Form></Dialog>}
     </>
+  );
+}
+
+/** Where templates and daily notes are kept. */
+function NoteLayout({ vault, say }: Omit<Props, "site">) {
+  const [found, , failed, set] = useLoaded<Templates>(`/vaults/${vault.id}/templates`);
+  const [edited, setEdited] = useState<Layout | null>(null);
+  const layout = edited ?? found?.layout;
+  if (!found || !layout) return failed ? <Problem text={failed} /> : null;
+  const change = (part: Partial<Layout>) => setEdited({ ...layout, ...part });
+  const today = dailyPath({ ...layout, daily: layout.daily.trim().replace(/^\/+|\/+$/g, "") }, new Date());
+  const templates = [...new Set([...found.templates, ...(layout.dailyTemplate ? [layout.dailyTemplate] : [])])];
+  return (
+    <Group title="Templates and daily notes" intro={<>A new document can start from any note in the templates folder. <code>{"{{title}}"}</code>, <code>{"{{date}}"}</code> and <code>{"{{time}}"}</code> in a template are filled in.</>}>
+      <Form submit="Save" disabled={!edited || !today} action={async () => {
+        await api("PATCH", `/vaults/${vault.id}`, { layout });
+        set(await api<Templates>("GET", `/vaults/${vault.id}/templates`)); setEdited(null); say("Saved.");
+      }}>
+        <Field label="Templates folder" value={layout.templates} onChange={(e) => change({ templates: e.target.value })} autoComplete="off" spellCheck={false} />
+        <Field label="Daily notes folder" value={layout.daily} onChange={(e) => change({ daily: e.target.value })} autoComplete="off" spellCheck={false} hint="Leave it empty for the top of the vault." />
+        <Field label="Name of a daily note" value={layout.dailyName} onChange={(e) => change({ dailyName: e.target.value })} autoComplete="off" spellCheck={false} required hint={today ? `Today’s would be ${today.replace(/\.md$/, "")}. The letters mean the same as in Obsidian.` : "Use letters such as YYYY, MM and DD, and put other words in [brackets]."} />
+        <label className="field"><span>Daily notes start from</span><select value={layout.dailyTemplate ?? ""} onChange={(e) => change({ dailyTemplate: e.target.value || null })}><option value="">An empty document</option>{templates.map((t) => <option key={t} value={t}>{title(t)}</option>)}</select></label>
+      </Form>
+    </Group>
   );
 }
 
@@ -191,8 +224,7 @@ function GitCopy({ vault, say }: Omit<Props, "site">) {
   );
 }
 
-interface Token { id: string; name: string; vaultId: string; access: "read" | "edit"; expires: string | null; lastUsed: string | null }
-const DAYS: [string, number | null][] = [["30 days", 30], ["90 days", 90], ["1 year", 365], ["Never", null]];
+interface Token { id: string; name: string; vaultId: string; access: "read" | "edit"; files: boolean; expires: string | null; lastUsed: string | null; client: string | null }
 const day = (time: string) => new Date(time).toLocaleDateString([], { day: "numeric", month: "long", year: "numeric" });
 function Tokens({ site, vault, say }: Props) {
   const [found, load, failed] = useLoaded<{ tokens: Token[] }>("/tokens");
@@ -202,18 +234,19 @@ function Tokens({ site, vault, say }: Props) {
   const [name, setName] = useState("");
   const [vaultId, setVaultId] = useState(vault.id);
   const [days, setDays] = useState(1);
-  const [access, setAccess] = useState<Token["access"]>("read");
+  const [access, setAccess] = useState<Power>("read");
   const readOnly = site.vaults.find((v) => v.id === vaultId)?.access !== "edit";
   const about = (t: Token) => {
     const v = site.vaults.find((v) => v.id === t.vaultId);
     const over = t.expires !== null && Date.parse(t.expires) <= Date.now();
-    return <><small>{v ? vaultLabel(v) : "A vault you cannot open now"}, {t.access === "edit" ? "can read and edit" : "can only read"}</small>
+    return <><small>{v ? vaultLabel(v) : "A vault you cannot open now"}, {powerText(t)}</small>
+      {t.client !== null && <small>Connected by signing in, from {new URL(t.client).host}</small>}
       <small className={over ? "error" : ""}>{t.lastUsed ? `Last used ${ago(t.lastUsed).toLowerCase()}` : "Not used yet"}. {t.expires === null ? "Never expires" : `${over ? "Expired" : "Expires"} on ${day(t.expires)}`}.</small></>;
   };
   return (
-    <Group title="AI access" intro={<>An API token lets one AI app use one vault. Connect the app to <code>{location.origin}/mcp</code> and give it the token.</>}>
+    <Group title="AI access" intro={<>Connect an AI app to <code>{location.origin}/mcp</code>. It then asks you to sign in here and to choose a vault. For an app that cannot do that, make an API token. Either way, it can use one vault.</>}>
       <Problem text={failed} />
-      <ul className="lines">{found?.tokens.map((t) => <li key={t.id}><div><strong>{t.name}</strong>{about(t)}</div><button type="button" className="button" onClick={() => setRemoving(t)}>Revoke</button></li>)}</ul>
+      <ul className="lines">{found?.tokens.map((t) => <li key={t.id}><div><strong>{t.name}</strong>{about(t)}</div><button type="button" className="button" onClick={() => setRemoving(t)}>{t.client ? "Disconnect" : "Revoke"}</button></li>)}</ul>
       <div className="buttons"><button type="button" className="button" onClick={() => { setName(""); setAccess("read"); setMade(""); setAdding(true); }}>New API token</button></div>
       {adding && <Dialog title="New API token" onClose={() => setAdding(false)}>
         {made ? <>
@@ -221,20 +254,19 @@ function Tokens({ site, vault, say }: Props) {
           <code className="secret">{made}</code>
           <div className="buttons"><button type="button" className="button" onClick={() => setAdding(false)}>Done</button><button type="button" className="button primary" onClick={() => void navigator.clipboard.writeText(made).then(() => say("Token copied."))}>Copy</button></div>
         </> : <Form submit="Create token" cancel={() => setAdding(false)} disabled={!name.trim()} action={async () => {
-          setMade((await api<{ token: string }>("POST", "/tokens", { vaultId, name, access: readOnly ? "read" : access, days: DAYS[days]![1] })).token);
+          setMade((await api<{ token: string }>("POST", "/tokens", { vaultId, name, ...powerOf(readOnly ? "read" : access), days: DAYS[days]![1] })).token);
           await load();
         }}>
           <Field label="Which app is it for?" value={name} onChange={(e) => setName(e.target.value)} placeholder="Claude Code" autoFocus required maxLength={100} hint="Its edits appear in the history under this name." />
           <label className="field"><span>Vault</span><select value={vaultId} onChange={(e) => setVaultId(e.target.value)}>{site.vaults.map((v) => <option key={v.id} value={v.id}>{vaultLabel(v)}</option>)}</select></label>
           <label className="field"><span>Expires after</span><select value={days} onChange={(e) => setDays(Number(e.target.value))}>{DAYS.map(([label], i) => <option key={label} value={i}>{label}</option>)}</select><small>The app then needs a new token. You can revoke this one at any time.</small></label>
           <fieldset className="options"><legend>What may it do?</legend>
-            <label><input type="radio" name="access" checked={access === "read" || readOnly} onChange={() => setAccess("read")} /><span><strong>Read and search</strong></span></label>
-            <label><input type="radio" name="access" checked={access === "edit" && !readOnly} disabled={readOnly} onChange={() => setAccess("edit")} /><span><strong>Read, create and edit</strong><span>Every edit is in the history and can be undone.</span></span></label></fieldset>
+            <PowerChoice value={access} readOnly={readOnly} onChange={setAccess} /></fieldset>
         </Form>}
       </Dialog>}
-      {removing && <Dialog title={`Revoke “${removing.name}”?`} onClose={() => setRemoving(null)}>
-        <Form submit="Revoke" danger cancel={() => setRemoving(null)} action={async () => { await api("DELETE", `/tokens/${removing.id}`); setRemoving(null); await load(); say("Revoked."); }}>
-          <p>The app using it loses access at once. This cannot be undone, but you can make a new token.</p>
+      {removing && <Dialog title={`${removing.client ? "Disconnect" : "Revoke"} “${removing.name}”?`} onClose={() => setRemoving(null)}>
+        <Form submit={removing.client ? "Disconnect" : "Revoke"} danger cancel={() => setRemoving(null)} action={async () => { await api("DELETE", `/tokens/${removing.id}`); setRemoving(null); await load(); say(removing.client ? "Disconnected." : "Revoked."); }}>
+          <p>The app using it loses access at once. {removing.client ? "To use it again, connect it again in the app." : "This cannot be undone, but you can make a new token."}</p>
         </Form>
       </Dialog>}
     </Group>
@@ -275,11 +307,34 @@ function Users({ site, say }: Props) {
 
 interface Disk { free: number; total: number }
 interface Status {
-  version: string; started: string; backup: { made: string; complete: boolean } | null; users: number; disk: { vaults: Disk; state: Disk };
+  version: string; started: string; backup: { made: string; complete: boolean } | null; nightly: Nightly | null; users: number; disk: { vaults: Disk; state: Disk };
   vaults: { id: string; name: string | null; ownerName: string; problem: string | null; held: number; remote: { pushedAt: string | null; error: string | null; current: boolean } | null }[];
 }
 const size = (bytes: number) => { const units = ["B", "KB", "MB", "GB", "TB"]; let n = 0; while (bytes >= 1000 && n < 4) { bytes /= 1000; n++; } return `${bytes.toLocaleString("en", { maximumFractionDigits: bytes < 10 && n ? 1 : 0 })} ${units[n]}`; };
-function Server({ site }: Props) {
+/** When the server makes backups on its own. */
+function NightlyBackups({ nightly, say, reload }: { nightly: Nightly; say: Say; reload: () => Promise<void> }) {
+  const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const [on, setOn] = useState(nightly.on);
+  const [at, setAt] = useState(nightly.at);
+  const [keep, setKeep] = useState(String(nightly.keep));
+  const same = on === nightly.on && at === nightly.at && Number(keep) === nightly.keep && (!on || zone === nightly.zone);
+  return (
+    <Group title="Nightly backups" intro="Copies every vault, its history, the accounts and the tokens into the server’s backup folder. Backups are not encrypted, so keep a copy on another device in a safe place.">
+      {!nightly.possible && <p>This server has no folder for backups yet. Set <code>BACKUP_TO</code> to one, and restart it.</p>}
+      <Problem text={nightly.problem ?? ""} />
+      {(nightly.possible || nightly.on) && <Form submit="Save" disabled={same || !at || !(Number.isInteger(Number(keep)) && Number(keep) >= 1 && Number(keep) <= 365)} action={async () => {
+        await api("PATCH", "/status/nightly", { on, at, zone, keep: Number(keep) }); await reload(); say(on && !nightly.on ? "Nightly backups are on. The first one is being made now." : "Saved.");
+      }}>
+        <label className="check"><input type="checkbox" checked={on} onChange={(e) => setOn(e.target.checked)} /><span>Make a backup every night</span></label>
+        {on && <><Field label="Time" type="time" value={at} onChange={(e) => setAt(e.target.value)} required hint={`In ${zone.replaceAll("_", " ")}. If the server is off then, the backup is made when it is on again.`} />
+          <Field label="How many to keep" type="number" min={1} max={365} value={keep} onChange={(e) => setKeep(e.target.value)} required hint="Older nightly backups are deleted. Backups made with the command stay." /></>}
+      </Form>}
+      {nightly.running && <p className="muted" role="status">A backup is being made.</p>}
+    </Group>
+  );
+}
+
+function Server({ site, say }: Props) {
   const [status, load, failed] = useLoaded<Status>("/status");
   if (!status) return failed ? <Problem text={failed} /> : <p className="muted" role="status">Checking…</p>;
   const { backup, disk } = status;
@@ -296,6 +351,7 @@ function Server({ site }: Props) {
           <li><div><strong>Users</strong><small>{count(status.users, "active user")}{site.provider ? `. ${site.provider} is set up for signing in` : ""}</small></div></li>
         </ul>
       </Group>
+      {status.nightly && <NightlyBackups key={JSON.stringify([status.nightly.on, status.nightly.at, status.nightly.keep])} nightly={status.nightly} say={say} reload={load} />}
       <Group title="Vaults">
         <ul className="lines">{status.vaults.map((v) => <li key={v.id}><Icon name="folder" /><div><strong>{v.name ?? `A vault of ${v.ownerName}`}</strong>
           <small className={v.problem ? "error" : ""}>{v.problem ?? (v.held ? `${count(v.held, "outside change")} waiting for a decision` : "Working, with nothing waiting")}</small>

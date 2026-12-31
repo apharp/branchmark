@@ -73,7 +73,7 @@ describe("the server process", () => {
     const user = await accounts.createUser("andy", PASSWORD);
     accounts.close();
     const db = new DatabaseSync(join(state, "app.sqlite"));
-    db.exec(`DROP TABLE identities; DROP TABLE remotes; DROP TABLE facts; ALTER TABLE users DROP COLUMN saving; ALTER TABLE vaults DROP COLUMN removed;
+    db.exec(`DROP TABLE identities; DROP TABLE remotes; DROP TABLE facts; ALTER TABLE users DROP COLUMN saving; ALTER TABLE vaults DROP COLUMN removed; ALTER TABLE vaults DROP COLUMN outside; ALTER TABLE vaults DROP COLUMN layout; ALTER TABLE tokens DROP COLUMN files; DROP TABLE issued; ALTER TABLE tokens DROP COLUMN client;
       ALTER TABLE tokens DROP COLUMN expires; ALTER TABLE tokens DROP COLUMN last_used; DROP TABLE sessions; ALTER TABLE users DROP COLUMN admin; PRAGMA user_version = 1`);
     db.close();
     const again = new Accounts(state);

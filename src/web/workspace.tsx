@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { Site, Theme } from "./app.tsx";
-import { ApiError, api, messageOf, query, signedOut, vaultLabel, type Listing, type VaultEvent, type VaultInfo } from "./api.ts";
+import { ApiError, api, messageOf, query, signedOut, vaultLabel, type Listing, type Nightly, type VaultEvent, type VaultInfo } from "./api.ts";
+import { openToday } from "./daily.ts";
 import { useDrag, type Drag } from "./drag.ts";
 import { isAttachment, isPicture } from "./files.ts";
 import { BrokenLinks, bookOf } from "./links.tsx";
@@ -9,9 +10,10 @@ import { NotePage, type Mode } from "./note.tsx";
 import { Outside, Page, TrashPage, type Held } from "./pages.tsx";
 import { RecentPage } from "./recent.tsx";
 import { Settings } from "./settings.tsx";
-import { ancestors, fileUrl, folderUrl, isInside, join, nameOf, navigate, noteUrl, parentOf, settingsUrl, title, type Route } from "./paths.ts";
+import { ancestors, fileUrl, folderUrl, isInside, join, nameOf, navigate, noteUrl, parentOf, settingsUrl, tagUrl, title, type Route } from "./paths.ts";
 import { Search } from "./search.tsx";
 import { NoteSession, draftKeys, draftPaths, moveDrafts, watchDrafts } from "./session.ts";
+import { TagsPage } from "./tags.tsx";
 import { Tree, type Item } from "./tree.tsx";
 import { Dialog, Icon, IconButton, Link, Menu, count, useMedia, useStored, type MenuAt } from "./ui.tsx";
 
@@ -38,6 +40,14 @@ export function Workspace({ site, vault, route: anyRoute, notice, noticed }: { s
   const [leaving, setLeaving] = useState(0);
   const [toast, setToast] = useState<{ text: string; action?: { label: string; go: () => void } } | null>(null);
   const [held, setHeld] = useState<Held[]>([]);
+  const [backupProblem, setBackupProblem] = useState("");
+  useEffect(() => {
+    if (!site.user.admin) return;
+    const look = () => { api<{ nightly: Nightly | null }>("GET", "/status/nightly").then(({ nightly }) => setBackupProblem(nightly?.problem ?? ""), () => {}); };
+    look();
+    const timer = setInterval(look, 30 * 60_000);
+    return () => clearInterval(timer);
+  }, [site.user.admin, anyRoute.page === "settings"]);
   const [missing, setMissing] = useState(false);
   const [tick, setTick] = useState(0);
   const drafts = useSyncExternalStore(watchDrafts, () => draftPaths(site.user.id, vault.id).sort().join("\n")).split("\n").filter(Boolean);
@@ -118,6 +128,12 @@ export function Workspace({ site, vault, route: anyRoute, notice, noticed }: { s
     void next?.load();
   }, [route.page, path]);
   useEffect(() => () => { const old = now.current.session; now.current.session = null; if (old) closeSession(old); }, []);
+
+  // A save that waits for another program's change needs the notice about it, which nothing else may have asked for.
+  useEffect(() => {
+    let was = "";
+    return session?.subscribe(() => { if (session.status === "waiting" && was !== "waiting") loadHeld(); was = session.status; });
+  }, [session, loadHeld]);
 
   // Show where we are in the tree.
   useEffect(() => {
@@ -220,6 +236,13 @@ export function Workspace({ site, vault, route: anyRoute, notice, noticed }: { s
       }
     } catch (error) { say(messageOf(error)); }
   };
+  const today = async () => {
+    try {
+      const { path, made } = await openToday(vault.id, canEdit);
+      if (made && latestMode.current === "read") setMode("live");
+      navigate(noteUrl(vault.id, path));
+    } catch (error) { say(messageOf(error)); }
+  };
   const signOut = async (deleteDrafts: boolean) => {
     if (deleteDrafts) for (const key of draftKeys(site.user.id)) localStorage.removeItem(key);
     await api("DELETE", "/session").catch(() => {});
@@ -243,6 +266,7 @@ export function Workspace({ site, vault, route: anyRoute, notice, noticed }: { s
     ...site.vaults.map((v) => ({ label: vaultLabel(v), checked: v.id === vault.id, go: () => navigate(folderUrl(v.id, "")) })),
     { label: "Add a vault", separated: true, go: () => navigate("/new") },
     { label: "Recent changes", separated: true, go: () => navigate(`/recent/${vault.id}`) },
+    { label: "Tags", go: () => navigate(tagUrl(vault.id)) },
     { label: "Broken links", go: () => navigate(`/links/${vault.id}`) },
     { label: "Trash", go: () => navigate(`/trash/${vault.id}`) },
     { label: "Settings", go: () => navigate(settingsUrl(vault.id)) },
@@ -259,6 +283,7 @@ export function Workspace({ site, vault, route: anyRoute, notice, noticed }: { s
     <>
       <div className="side-head">
         <Link href={folderUrl(vault.id, "")} title={`Top of ${vault.name}`}>{vault.name}</Link>
+        <IconButton icon="today" label="Today’s note" onClick={() => void today()} />
         {canEdit && <><IconButton icon="newNote" label="New document" onClick={newNote} /><IconButton icon="newFolder" label="New folder" onClick={newFolder} /></>}
         {phone ? <IconButton icon="close" label="Close files" onClick={() => setDrawer(false)} /> : <IconButton icon="side" label="Hide files" onClick={() => setSide("hidden")} />}
       </div>
@@ -292,12 +317,14 @@ export function Workspace({ site, vault, route: anyRoute, notice, noticed }: { s
               {crumbs.map((c, i) => <span key={i}><span aria-hidden="true">/</span>{i < crumbs.length - 1 ? <Link href={folderUrl(vault.id, crumbs.slice(0, i + 1).join("/"))}>{c}</Link> : <span aria-current="page">{route.page === "note" ? title(c) : c}</span>}</span>)}
             </nav>
           </div>}
+          {backupProblem && route.page !== "settings" && <div className="banner"><span>{backupProblem}</span><Link href={settingsUrl(vault.id, "server")}>Show</Link></div>}
           {held.length > 0 && route.page !== "outside" && <div className="banner"><span>{count(held.length, "change")} made outside Branchmark {held.length === 1 ? "needs" : "need"} your decision.</span><Link href={`/outside/${vault.id}`}>Review</Link></div>}
-          {route.page === "note" && session && session.path === route.path && <NotePage key={session.path} vault={vault.id} userId={site.user.id} session={session} canEdit={canEdit} phone={phone} tick={tick} mode={mode} setMode={setMode} onMissing={makeMissing} say={say} saving={site.user.saving}
+          {route.page === "note" && session && session.path === route.path && <NotePage key={session.path} vault={vault.id} userId={site.user.id} session={session} canEdit={canEdit} phone={phone} tick={tick} mode={mode} setMode={setMode} onMissing={makeMissing} say={say} saving={site.user.saving} outside={vault.outside}
             onMenu={(from) => itemMenu({ path: session.path, kind: "note" }, from)} />}
           {route.page === "folder" && <FolderPage key={route.path} vault={vault} path={route.path} listing={listings.get(route.path)} missing={missing} canEdit={canEdit} newNote={newNote} newFolder={newFolder} onMenu={itemMenu} drag={drag} />}
           {route.page === "recent" && <RecentPage key={vault.id} vault={vault} userId={site.user.id} canEdit={canEdit} tick={tick} say={say} />}
           {route.page === "links" && <BrokenLinks vault={vault.id} tick={tick} page={(title, intro, children) => <Page title={title} intro={intro}>{children}</Page>} />}
+          {route.page === "tags" && <TagsPage key={route.tag} vault={vault.id} tag={route.tag} tick={tick} />}
           {route.page === "trash" && <TrashPage vault={vault} canEdit={canEdit} tick={tick} say={say} />}
           {route.page === "outside" && <Outside vault={vault} held={held} reload={loadHeld} say={say} />}
           {route.page === "settings" && <Settings site={site} vault={vault} section={route.section} say={say} signOut={() => void askSignOut()} />}

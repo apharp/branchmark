@@ -2,7 +2,7 @@
 
 A self-hosted Markdown workspace. Notes stay ordinary files in ordinary folders, every save is a Git commit, and AI clients can read and edit them through MCP.
 
-**Status:** version 2.1. It has browsing, live preview editing, links between notes that work like Obsidian's, Mermaid diagrams, pictures and attachments, search, trash, history, a list of recent changes with undo, several users, shared vaults, sign-in through an OpenID Connect provider, copies to a private Git repository, backup and restore. AI clients can read and make small edits through MCP.
+**Status:** version 2.2. It has browsing, live preview editing, links between notes that work like Obsidian's, Mermaid diagrams, pictures and attachments, search, trash, history, a list of recent changes with undo, tags, templates and a daily note, several users, shared vaults, sign-in through an OpenID Connect provider, copies to a private Git repository, nightly backups and restore. AI clients can read, make small edits, and move or delete to the trash through MCP, if you let them.
 
 ## Quick start
 
@@ -11,7 +11,7 @@ You need Docker with Compose. You do not need Git: it is in the image.
 **1. Get the files.** This makes a `branchmark` folder with everything the server needs.
 
 ```bash
-mkdir -p branchmark && cd branchmark && mkdir -p vault state notes backup && curl -fsSLo compose.yaml https://raw.githubusercontent.com/apharp/branchmark/v2.1.0/compose.yaml && curl -fsSLo .env https://raw.githubusercontent.com/apharp/branchmark/v2.1.0/.env.example
+mkdir -p branchmark && cd branchmark && mkdir -p vault state notes backup && curl -fsSLo compose.yaml https://raw.githubusercontent.com/apharp/branchmark/v2.2.0/compose.yaml && curl -fsSLo .env https://raw.githubusercontent.com/apharp/branchmark/v2.2.0/.env.example
 ```
 
 **2. Edit `.env`.** Set these and leave the rest:
@@ -20,7 +20,7 @@ mkdir -p branchmark && cd branchmark && mkdir -p vault state notes backup && cur
 | --- | --- |
 | `BASE_URL` | The address you will open in the browser, such as `https://notes.example.com`. To try it on this computer only, `http://localhost:8080`. Any other address must be HTTPS, through [a proxy such as Caddy](docs/running.md#https-with-caddy). |
 | `APP_UID`, `APP_GID` | The numbers that `id -u` and `id -g` print, so that Branchmark can write to the folders you just made. |
-| `VERSION` | `2.1.0`, to stay on that version until you choose to upgrade. Empty means the newest. |
+| `VERSION` | `2.2.0`, to stay on that version until you choose to upgrade. Empty means the newest. |
 
 **3. Start it.**
 
@@ -43,7 +43,7 @@ branchmark/
     Work/
   vault/      Branchmark's own vaults. Do not put notes here yourself
   state/      accounts, API tokens and search
-  backup/     backups you make
+  backup/     backups, nightly or made by hand
 ```
 
 If your notes are already in one place on the server, you can set `NOTES_DIR` in `.env` to the folder that holds them instead of moving them, then run `docker compose up -d` again.
@@ -68,7 +68,7 @@ Branchmark sends nothing to a Git server unless you [set up a copy in a private 
 
 ## Documentation
 
-- [Connect AI apps](docs/ai-apps.md): API tokens, Claude Code, Claude, Codex and the OpenAI API, and why ChatGPT cannot connect yet
+- [Connect AI apps](docs/ai-apps.md): signing in or API tokens, for Claude Code, Claude, ChatGPT, Codex and the OpenAI API
 - [Edit notes in other programs](docs/outside-edits.md): what happens to changes made in Obsidian, an editor or a sync tool
 - [Running Branchmark](docs/running.md): HTTPS, users and sharing, single sign-on, Git copies, backup and restore, upgrades, recovery and known limits
 - [Roadmap](docs/roadmap.md): ideas for the next version

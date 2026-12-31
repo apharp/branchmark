@@ -2,6 +2,8 @@ import { parse, postprocess, preprocess } from "micromark";
 import { frontmatter } from "micromark-extension-frontmatter";
 import { gfm } from "micromark-extension-gfm";
 import { decodeString } from "micromark-util-decode-string";
+import { parse as parseYaml } from "yaml";
+import { cleanTag, tagSyntax } from "../../shared/tags.ts";
 import { readWiki, wikiSyntax } from "../../shared/wiki.ts";
 
 /** A link in a note, as offsets into its text. */
@@ -18,13 +20,33 @@ export interface NoteLink {
 }
 
 type Range = [from: number, to: number];
-const EXTENSIONS = [gfm(), frontmatter(["yaml", "toml"]), wikiSyntax()];
+const EXTENSIONS = [gfm(), frontmatter(["yaml", "toml"]), wikiSyntax(), tagSyntax()];
 const CODE = new Set(["codeText", "codeFenced", "codeIndented"]);
 
-/** Finds the links of a note that lead to other files. Not those in code or formulas, to other sites, or to a place in the same note. */
-export function findLinks(text: string): NoteLink[] {
-  if (!/\[\[|\]\(|\]:/.test(text)) return []; // most of the time saved when many notes are read
+/** What a note's text connects it to. Tags are as written, without `#`. */
+export interface Connections { links: NoteLink[]; tags: string[] }
+
+/** Longer ones are not tags anyone made on purpose, and listing every part of them would take long. */
+const MAX_TAG = 200;
+/** Longer properties are not read for tags, because parsing them takes long. */
+const MAX_YAML = 100_000;
+const FRONTMATTER = /^---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/;
+/** The tags in a note's properties, as a list or as words with spaces or commas between them. */
+export function propertyTags(text: string): string[] {
+  const yaml = FRONTMATTER.exec(text)?.[1];
+  if (!yaml || yaml.length > MAX_YAML || !/^tags?[ \t]*:/im.test(yaml)) return [];
+  try {
+    const { tags, tag } = (parseYaml(yaml, { logLevel: "silent" }) ?? {}) as { tags?: unknown; tag?: unknown };
+    return [tags, tag].flat().filter((t) => typeof t === "string" || typeof t === "number").flatMap((t) => String(t).split(/[\s,]+/)).map(cleanTag).filter((t) => t && t.length <= MAX_TAG);
+  } catch { return []; }
+}
+
+/** Finds the links of a note that lead to other files, and its tags. Not those in code or formulas, to other sites, or to a place in the same note. */
+export function findConnections(text: string): Connections {
+  const tags = propertyTags(text);
+  if (!/\[\[|\]\(|\]:|(?:^|\s)#[^\s#]/.test(text)) return { links: [], tags }; // most of the time saved when many notes are read
   const links: NoteLink[] = [];
+  const inline: { at: number; tag: string }[] = [];
   const code: Range[] = [];
   const wiki = (kind: "wiki" | "property", at: number, start: number, end: number) => {
     const inner = text.slice(start, end);
@@ -37,6 +59,7 @@ export function findLinks(text: string): NoteLink[] {
     if (phase !== "enter") continue;
     const [start, end] = [token.start.offset, token.end.offset];
     if (CODE.has(token.type)) code.push([start, end]);
+    else if (token.type === "hashTag" && end - start <= MAX_TAG) inline.push({ at: start, tag: cleanTag(text.slice(start, end)) });
     else if ((token.type as string) === "yaml") {
       // Only a whole quoted value is a link, as in Obsidian.
       for (const m of text.slice(start, end).matchAll(/(?<=^[^#\n]*?[\s,[])(["'])\[\[((?:(?!\[\[|\]\]|["'\\])[^\r\n])+)\]\]\1(?=[ \t]*(?:[\r\n,\]#]|$))/gm)) wiki("property", start + m.index + 1, start + m.index + 3, start + m.index + 3 + m[2]!.length);
@@ -47,9 +70,11 @@ export function findLinks(text: string): NoteLink[] {
       if (path && !/^([a-z][a-z0-9+.-]*:|\/)/i.test(raw)) links.push({ kind: "markdown", at: start, from: start, to: start + path.length, path: decoded(decodeString(path)) });
     }
   }
-  const formulas = links.some((l) => l.kind === "wiki") && text.includes("$") ? findFormulas(text, code) : [];
-  return links.filter((l) => l.kind !== "wiki" || !formulas.some(([from, to]) => from <= l.at && l.at < to)).sort((a, b) => a.from - b.from);
+  const formulas = (inline.length || links.some((l) => l.kind === "wiki")) && text.includes("$") ? findFormulas(text, code) : [];
+  const plain = ({ at }: { at: number }) => !formulas.some(([from, to]) => from <= at && at < to);
+  return { links: links.filter((l) => l.kind !== "wiki" || plain(l)).sort((a, b) => a.from - b.from), tags: [...new Set([...tags, ...inline.filter(plain).map((t) => t.tag)])] };
 }
+export const findLinks = (text: string) => findConnections(text).links;
 
 const decoded = (path: string) => { try { return decodeURIComponent(path); } catch { return path; } };
 
