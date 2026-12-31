@@ -7,6 +7,7 @@ import { Page } from "./pages.tsx";
 import { folderUrl, navigate, noteUrl, settingsUrl, title } from "./paths.ts";
 import { draftPaths } from "./session.ts";
 import { RemovedVaults, type Removed } from "./start.tsx";
+import { PowerChoice, powerOf, powerText, type Power } from "./power.tsx";
 import { Dialog, Field, Form, Icon, Link, ago, count } from "./ui.tsx";
 
 type Say = (text: string) => void;
@@ -223,7 +224,7 @@ function GitCopy({ vault, say }: Omit<Props, "site">) {
   );
 }
 
-interface Token { id: string; name: string; vaultId: string; access: "read" | "edit"; expires: string | null; lastUsed: string | null }
+interface Token { id: string; name: string; vaultId: string; access: "read" | "edit"; files: boolean; expires: string | null; lastUsed: string | null }
 const DAYS: [string, number | null][] = [["30 days", 30], ["90 days", 90], ["1 year", 365], ["Never", null]];
 const day = (time: string) => new Date(time).toLocaleDateString([], { day: "numeric", month: "long", year: "numeric" });
 function Tokens({ site, vault, say }: Props) {
@@ -234,12 +235,12 @@ function Tokens({ site, vault, say }: Props) {
   const [name, setName] = useState("");
   const [vaultId, setVaultId] = useState(vault.id);
   const [days, setDays] = useState(1);
-  const [access, setAccess] = useState<Token["access"]>("read");
+  const [access, setAccess] = useState<Power>("read");
   const readOnly = site.vaults.find((v) => v.id === vaultId)?.access !== "edit";
   const about = (t: Token) => {
     const v = site.vaults.find((v) => v.id === t.vaultId);
     const over = t.expires !== null && Date.parse(t.expires) <= Date.now();
-    return <><small>{v ? vaultLabel(v) : "A vault you cannot open now"}, {t.access === "edit" ? "can read and edit" : "can only read"}</small>
+    return <><small>{v ? vaultLabel(v) : "A vault you cannot open now"}, {powerText(t)}</small>
       <small className={over ? "error" : ""}>{t.lastUsed ? `Last used ${ago(t.lastUsed).toLowerCase()}` : "Not used yet"}. {t.expires === null ? "Never expires" : `${over ? "Expired" : "Expires"} on ${day(t.expires)}`}.</small></>;
   };
   return (
@@ -253,15 +254,14 @@ function Tokens({ site, vault, say }: Props) {
           <code className="secret">{made}</code>
           <div className="buttons"><button type="button" className="button" onClick={() => setAdding(false)}>Done</button><button type="button" className="button primary" onClick={() => void navigator.clipboard.writeText(made).then(() => say("Token copied."))}>Copy</button></div>
         </> : <Form submit="Create token" cancel={() => setAdding(false)} disabled={!name.trim()} action={async () => {
-          setMade((await api<{ token: string }>("POST", "/tokens", { vaultId, name, access: readOnly ? "read" : access, days: DAYS[days]![1] })).token);
+          setMade((await api<{ token: string }>("POST", "/tokens", { vaultId, name, ...powerOf(readOnly ? "read" : access), days: DAYS[days]![1] })).token);
           await load();
         }}>
           <Field label="Which app is it for?" value={name} onChange={(e) => setName(e.target.value)} placeholder="Claude Code" autoFocus required maxLength={100} hint="Its edits appear in the history under this name." />
           <label className="field"><span>Vault</span><select value={vaultId} onChange={(e) => setVaultId(e.target.value)}>{site.vaults.map((v) => <option key={v.id} value={v.id}>{vaultLabel(v)}</option>)}</select></label>
           <label className="field"><span>Expires after</span><select value={days} onChange={(e) => setDays(Number(e.target.value))}>{DAYS.map(([label], i) => <option key={label} value={i}>{label}</option>)}</select><small>The app then needs a new token. You can revoke this one at any time.</small></label>
           <fieldset className="options"><legend>What may it do?</legend>
-            <label><input type="radio" name="access" checked={access === "read" || readOnly} onChange={() => setAccess("read")} /><span><strong>Read and search</strong></span></label>
-            <label><input type="radio" name="access" checked={access === "edit" && !readOnly} disabled={readOnly} onChange={() => setAccess("edit")} /><span><strong>Read, create and edit</strong><span>Every edit is in the history and can be undone.</span></span></label></fieldset>
+            <PowerChoice value={access} readOnly={readOnly} onChange={setAccess} /></fieldset>
         </Form>}
       </Dialog>}
       {removing && <Dialog title={`Revoke “${removing.name}”?`} onClose={() => setRemoving(null)}>

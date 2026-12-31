@@ -16,7 +16,7 @@ AI apps read and edit notes through MCP, a standard way to give an AI tools. Eac
 
 1. In Branchmark, open Settings, AI access, and choose **New API token**.
 2. Name the app it is for. Its edits appear in History under that name.
-3. Choose the vault, how long the token lasts (90 days unless you change it), and whether the app may only read and search, or also edit.
+3. Choose the vault, how long the token lasts (90 days unless you change it), and what the app may do: only read and search, also create and edit, or also move and delete.
 4. Copy the token. It is shown once.
 
 Make one token for each app, so that you can revoke one without the others.
@@ -79,16 +79,22 @@ The `OIDC_` settings in `.env` do not change this. They let people sign in to th
 
 ## What an app can do
 
-| Tool | What it does | Needs editing |
+| Tool | What it does | Needs |
 | --- | --- | --- |
 | `list_tree` | Lists folders and notes | |
 | `search_notes` | Searches names, headings, tags and text | |
 | `read_note` | Reads a note, a section or some lines | |
-| `create_note` | Makes a new note. Never replaces one | Yes |
-| `edit_note` | Makes one small change to a note | Yes |
+| `create_note` | Makes a new note. Never replaces one | Editing |
+| `edit_note` | Makes one small change to a note | Editing |
+| `create_folder` | Makes an empty folder | Moving and deleting |
+| `move_item` | Moves or renames a note or folder, and updates links to it | Moving and deleting |
+| `delete_item` | Puts a note or folder in the trash | Moving and deleting |
 
 - A token opens one vault. For another vault, make another token.
 - An app with an editing token can change any note in that vault. Every change is in History and can be undone.
+- Nothing an app deletes is gone. You can restore it from the trash, and only a person can empty the trash.
+- An app has to look at what is in a folder before it can move or delete it. Folders with more than 200 files are left to you, in the web app.
+- Tokens made before version 2.2 cannot move or delete. Make a new token to allow it.
 - Changing your password does not stop tokens. Revoke them under Settings, AI access, where you can also see when each was last used.
 - What an app reads goes to the company that runs its AI.
 

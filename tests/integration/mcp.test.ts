@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
@@ -94,13 +94,13 @@ describe("MCP editing", () => {
   const words = Array.from({ length: 5_000 }, (_, i) => `word${i}`).join(" ").replace(/((?:\S+ ){12})/g, "$1\r\n");
   const story = `\uFEFF# Story\r\n\r\n${words}\r\n\r\n## Characters\r\n\r\nEveryone.\r\n\r\n### Ann\r\n\r\nAge: 32\r\n\r\n## Places\n\nThe sea.\n`;
 
-  async function connect(access: "read" | "edit") {
+  async function connect(access: "read" | "edit", files = false) {
     const user = await accounts.createUser(`user-${access}-${Math.random().toString(36).slice(2, 8)}`, "correct horse battery");
     const { id, folder } = await vaults.create(user.id, "Writing");
     const actor = { kind: "web", name: user.username, userId: user.id } as const;
     const vault = await vaults.open({ userId: user.id }, id, "edit");
     await vault.save({ path: "Projects/Story.md", expected: null, bytes: bytes(story), actor });
-    const token = accounts.createToken(user.id, id, "Claude", access);
+    const token = accounts.createToken(user.id, id, "Claude", access, null, { files });
     const { client, transport } = makers["current SDK client"](token.token);
     await client.connect(transport);
     const call = async (name: string, args: Json): Promise<Json> => {
@@ -199,6 +199,71 @@ describe("MCP editing", () => {
     expect((await call("list_tree", { depth: 1, path: "Projects" })).entries).toEqual([{ path: "Projects/Story.md", kind: "note" }]);
     expect(await call("list_tree", { cursor: "gone.md" })).toMatchObject({ code: "INVALID_INPUT" });
     await client.close();
+  });
+
+  it("moves and deletes notes and folders, for a token that allows it", async () => {
+    const { call, client, vault, actor, disk, commits, user, git, token } = await connect("edit", true);
+    const tools = (await client.listTools()).tools;
+    expect(tools.map((t) => t.name)).toEqual(["list_tree", "search_notes", "read_note", "create_note", "edit_note", "create_folder", "move_item", "delete_item"]);
+    expect(tools.find((t) => t.name === "delete_item")!.annotations).toMatchObject({ readOnlyHint: false, destructiveHint: true });
+    const add = (path: string, text: string) => vault.save({ path, expected: null, bytes: bytes(text), actor });
+    await add("Hub.md", "[[Ideas]] and [[Trip]]\n");
+    await add("Ideas.md", "x\n");
+    await add("Work/Trip.md", "y\n");
+    expect(await call("create_folder", { path: "Archive/2026" })).toEqual({ ok: true, path: "Archive/2026" });
+    expect(await call("create_folder", { path: "archive" })).toMatchObject({ ok: false, code: "ALREADY_EXISTS" });
+
+    // A note: the revision is needed, a dry run changes nothing, and links follow.
+    const { revision } = await call("read_note", { path: "Ideas.md" });
+    const before = commits();
+    const move = { path: "Ideas.md", kind: "note", new_path: "Archive/2026/Old ideas.md" };
+    expect(await call("move_item", move)).toMatchObject({ code: "INVALID_INPUT" });
+    expect(await call("move_item", { ...move, expected_revision: "x" })).toMatchObject({ code: "REVISION_CONFLICT" });
+    expect(await call("move_item", { ...move, dry_run: true })).toMatchObject({ ok: true, revision, links_change_in: ["Hub.md"], links_not_updated_in: [] });
+    for (const new_path of ["../out.md", ".git/x.md", "Ideas.txt"]) for (const dry_run of [true, false]) expect(await call("move_item", { ...move, new_path, dry_run, expected_revision: revision }), new_path).toMatchObject({ code: "PATH_INVALID" });
+    expect(await call("move_item", { ...move, new_path: "Hub.md", expected_revision: revision })).toMatchObject({ code: "ALREADY_EXISTS" });
+    expect(commits()).toBe(before);
+    expect(await call("move_item", { ...move, expected_revision: revision })).toMatchObject({ ok: true, path: "Archive/2026/Old ideas.md", links_updated_in: ["Hub.md"] });
+    expect(disk("Hub.md")).toBe("[[Old ideas]] and [[Trip]]\n");
+    expect(git("log", "-1", "--format=%s%n%b")).toMatch(new RegExp(`^mcp \\(Claude\\)[^]*Branchmark-User: ${user.id}`));
+
+    // A folder has to be looked at first, and must not have changed since.
+    const remove = { path: "Work", kind: "folder" };
+    expect(await call("delete_item", remove)).toMatchObject({ code: "INVALID_INPUT", message: expect.stringContaining("dry_run") });
+    const seen = await call("delete_item", { ...remove, dry_run: true });
+    expect(seen).toMatchObject({ ok: true, notes: 1, folders: 0, other_files: 0, links_break_in: ["Hub.md"] });
+    await add("Work/New.md", "z\n");
+    expect(await call("delete_item", { ...remove, expected_revision: seen.revision })).toMatchObject({ code: "REVISION_CONFLICT" });
+    const again = await call("delete_item", { ...remove, dry_run: true });
+    expect(await call("delete_item", { ...remove, expected_revision: again.revision })).toMatchObject({ ok: true, in_trash: true });
+    expect(() => disk("Work/Trip.md")).toThrow();
+    const [item] = await vault.listTrash();
+    expect(item).toMatchObject({ path: "Work", deletedBy: "Claude" });
+
+    // Large folders are left to a person.
+    mkdirSync(join(root, git("rev-parse", "--show-toplevel").trim().split("/").at(-1)!, "Big"));
+    for (let i = 0; i <= 200; i++) writeFileSync(join(root, git("rev-parse", "--show-toplevel").trim().split("/").at(-1)!, `Big/${i}.md`), "");
+    const big = await call("delete_item", { path: "Big", kind: "folder", dry_run: true });
+    expect(await call("delete_item", { path: "Big", kind: "folder", expected_revision: big.revision })).toMatchObject({ code: "LIMIT_EXCEEDED" });
+    expect(await call("move_item", { path: "Big", kind: "folder", new_path: "Bigger", expected_revision: big.revision })).toMatchObject({ code: "LIMIT_EXCEEDED" });
+
+    accounts.revokeToken(user.id, token.info.id);
+    await expect(call("delete_item", { path: "Hub.md", kind: "note", dry_run: true })).rejects.toThrow();
+    await client.close();
+  });
+
+  it("offers those tools only when the token's owner chose them and can still edit", async () => {
+    const { client, call, user, id } = await connect("edit");
+    expect((await client.listTools()).tools.map((t) => t.name)).not.toContain("delete_item");
+    expect(await call("delete_item", { path: "Projects/Story.md", kind: "note", dry_run: true }).catch(() => "refused")).toBe("refused");
+    await client.close();
+    expect(() => accounts.createToken(user.id, id, "Odd", "read", null, { files: true })).toThrow("only reads");
+    const sam = await accounts.createUser(`sam${Date.now()}`, "correct horse battery");
+    accounts.share(user.id, id, sam.username, "edit");
+    const { token } = accounts.createToken(sam.id, id, "Claude", "edit", null, { files: true });
+    expect(accounts.findGrant(`Bearer ${token}`)).toMatchObject({ access: "edit", files: true });
+    accounts.share(user.id, id, sam.username, "read");
+    expect(accounts.findGrant(`Bearer ${token}`)).toMatchObject({ access: "read", files: false });
   });
 
   it("gives a read-only token no way to write, and stops a revoked one at once", async () => { // T10, T24

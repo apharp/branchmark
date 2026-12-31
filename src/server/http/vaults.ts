@@ -58,8 +58,8 @@ export function registerVaultRoutes(api: FastifyInstance, accounts: Accounts, va
 
   api.get("/tokens", async (request) => ({ tokens: accounts.tokensFor(userOf(request).id) }));
   api.post("/tokens", async (request, reply) => {
-    const body = input(z.strictObject({ vaultId: id, name: z.string().max(400), access: access.default("read"), days: z.number().int().min(1).max(3650).nullable().default(null) }), request.body);
-    return reply.code(201).send(accounts.createToken(userOf(request).id, body.vaultId, body.name, body.access, body.days));
+    const body = input(z.strictObject({ vaultId: id, name: z.string().max(400), access: access.default("read"), files: z.boolean().default(false), days: z.number().int().min(1).max(3650).nullable().default(null) }), request.body);
+    return reply.code(201).send(accounts.createToken(userOf(request).id, body.vaultId, body.name, body.access, body.days, { files: body.files }));
   });
   api.delete("/tokens/:id", async (request, reply) => {
     accounts.revokeToken(userOf(request).id, input(z.object({ id }), request.params).id);

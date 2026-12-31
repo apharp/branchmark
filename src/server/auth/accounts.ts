@@ -20,11 +20,11 @@ export interface User {
 export interface VaultInfo { id: string; name: string; folder: string; ownerId: string; ownerName: string; access: Access; /** Whether edits by other programs are looked for and recorded. */ outside: boolean }
 export interface Member { id: string; username: string; access: Access; owner: boolean }
 /** Times are ISO dates. A token without an end works until it is revoked. */
-export interface TokenInfo { id: string; name: string; vaultId: string; access: Access; expires: string | null; lastUsed: string | null }
+export interface TokenInfo { id: string; name: string; vaultId: string; access: Access; /** Whether it may also create folders, move and delete. */ files: boolean; expires: string | null; lastUsed: string | null }
 /** Where copies of a vault's history are sent, and how the last try went. */
 export interface RemoteInfo { url: string; /** The last commit that arrived. */ pushed: string | null; pushedAt: string | null; error: string | null; failedAt: string | null }
 /** What one API token allows right now. */
-export interface Grant { tokenId: string; tokenName: string; userId: string; vaultId: string; access: Access }
+export interface Grant { tokenId: string; tokenName: string; userId: string; vaultId: string; access: Access; /** Whether it also allows creating folders, moving and deleting. */ files: boolean }
 
 /** Each step upgrades the database by one version. Never change a released step; add another. */
 const STEPS = [`
@@ -69,6 +69,8 @@ const STEPS = [`
   ALTER TABLE vaults ADD COLUMN outside INTEGER NOT NULL DEFAULT 1 CHECK (outside IN (0, 1));
 `, `
   ALTER TABLE vaults ADD COLUMN layout TEXT;
+`, `
+  ALTER TABLE tokens ADD COLUMN files INTEGER NOT NULL DEFAULT 0 CHECK (files IN (0, 1));
 `];
 /** How long a browser stays signed in. */
 export const SESSION_MS = 30 * 24 * 60 * 60 * 1000;
@@ -360,19 +362,20 @@ export class Accounts {
   setFact(name: string, value: string) { this.#db.prepare("INSERT INTO facts (name, value) VALUES (?, ?) ON CONFLICT DO UPDATE SET value = excluded.value").run(name, value); }
 
   /** The token is shown once; only its hash is stored. Without `days`, it works until it is revoked. */
-  createToken(userId: string, vaultId: string, name: string, access: Access, days: number | null = null, now = Date.now()): { token: string; info: TokenInfo } {
+  createToken(userId: string, vaultId: string, name: string, access: Access, days: number | null = null, { files = false, now = Date.now() }: { files?: boolean; now?: number } = {}): { token: string; info: TokenInfo } {
     if (lower(this.vaultFor(userId, vaultId).access, access) !== access)
       throw new VaultError("PERMISSION_DENIED", "You can only read this vault, so its tokens can only read.");
+    if (files && access !== "edit") throw new VaultError("INVALID_INPUT", "A token that only reads cannot move or delete.");
     const token = `bmk_${randomBytes(32).toString("base64url")}`;
-    const info: TokenInfo = { id: randomUUID(), name: cleanName(name), vaultId, access, expires: date(days === null ? null : now + days * 86_400_000), lastUsed: null };
-    this.#db.prepare("INSERT INTO tokens (id, hash, name, user_id, vault_id, access, expires) VALUES (?, ?, ?, ?, ?, ?, ?)")
-      .run(info.id, digest(token), info.name, userId, vaultId, access, info.expires && Date.parse(info.expires));
+    const info: TokenInfo = { id: randomUUID(), name: cleanName(name), vaultId, access, files, expires: date(days === null ? null : now + days * 86_400_000), lastUsed: null };
+    this.#db.prepare("INSERT INTO tokens (id, hash, name, user_id, vault_id, access, files, expires) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
+      .run(info.id, digest(token), info.name, userId, vaultId, access, Number(files), info.expires && Date.parse(info.expires));
     return { token, info };
   }
 
   tokensFor(userId: string): TokenInfo[] {
-    return (this.#db.prepare("SELECT id, name, vault_id AS vaultId, access, expires, last_used AS lastUsed FROM tokens WHERE user_id = ? ORDER BY name, id").all(userId) as unknown as (Omit<TokenInfo, "expires" | "lastUsed"> & { expires: number | null; lastUsed: number | null })[])
-      .map((t) => ({ ...t, expires: date(t.expires), lastUsed: date(t.lastUsed) }));
+    return (this.#db.prepare("SELECT id, name, vault_id AS vaultId, access, files, expires, last_used AS lastUsed FROM tokens WHERE user_id = ? ORDER BY name, id").all(userId) as unknown as (Omit<TokenInfo, "files" | "expires" | "lastUsed"> & { files: number; expires: number | null; lastUsed: number | null })[])
+      .map((t) => ({ ...t, files: t.files === 1, expires: date(t.expires), lastUsed: date(t.lastUsed) }));
   }
 
   revokeToken(userId: string, tokenId: string) {
@@ -395,14 +398,15 @@ export class Accounts {
 
   #grant(column: "hash" | "id", value: string, now: number): Grant | null {
     const row = this.#db.prepare(`
-      SELECT t.id AS tokenId, t.name AS tokenName, t.user_id AS userId, t.vault_id AS vaultId, t.access, m.access AS userAccess
+      SELECT t.id AS tokenId, t.name AS tokenName, t.user_id AS userId, t.vault_id AS vaultId, t.access, t.files, m.access AS userAccess
       FROM tokens t JOIN users u ON u.id = t.user_id
       JOIN members m ON m.vault_id = t.vault_id AND m.user_id = t.user_id
       JOIN vaults v ON v.id = t.vault_id
-      WHERE t.${column} = ? AND u.disabled = 0 AND v.removed IS NULL AND (t.expires IS NULL OR t.expires > ?)`).get(value, now) as (Grant & { userAccess: Access }) | undefined;
+      WHERE t.${column} = ? AND u.disabled = 0 AND v.removed IS NULL AND (t.expires IS NULL OR t.expires > ?)`).get(value, now) as (Omit<Grant, "files"> & { files: number; userAccess: Access }) | undefined;
     if (!row) return null;
     const { userAccess, ...grant } = row;
-    return { ...grant, access: lower(grant.access, userAccess) };
+    const access = lower(grant.access, userAccess);
+    return { ...grant, access, files: grant.files === 1 && access === "edit" };
   }
 
   #changedOne({ changes }: { changes: number | bigint }, what: string) {

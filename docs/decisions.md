@@ -47,6 +47,7 @@ Interface mock-up: https://claude.ai/artifact/NgLF3NMiLR2pnqGkdcLp1E
 | 35 | Tags come from a note's text and its `tags` property, by Obsidian's rules. A note with `#project/house` also counts for `#project`. Capitals do not matter. Renaming a tag everywhere comes later. *Proposed.* | Listing changes nothing. Renaming would rewrite many notes at once. |
 | 36 | Templates and daily notes use the folders and names from Obsidian's own settings in the vault, until its owner chooses others in Branchmark. Without either, the folders are `Templates` and `Daily`, and names are `YYYY-MM-DD`. "Today" is the day on the person's own device. *Proposed.* | Both programs then open the same daily note. The server's clock may be in another time zone. |
 | 37 | The server can make a backup every night. An administrator turns it on in the app. It is off at first, keeps 7, and never deletes backups made by hand. Failures show as a notice to administrators. *Proposed.* | Backups fill a disk and hold everyone's notes, so a person should decide. |
+| 38 | AI apps can create folders, move and delete only with a token that allows it, chosen apart from editing. Existing tokens do not get this. Deleting goes to the trash. A folder needs a dry run first, and one with more than 200 files is left to a person. *Proposed.* | A mistaken move or delete touches more than one note. Nobody agreed to it when the older tokens were made. |
 
 ## How backup works
 
