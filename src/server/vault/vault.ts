@@ -5,7 +5,7 @@ import { VaultError } from "../errors.ts";
 import { waitForLock } from "../lock.ts";
 import { Git, blobId, type GitFile } from "../git/git.ts";
 import { LinkIndex, type Plan } from "../links/index.ts";
-import { checkCommit, compare, history, readVersion, versionsAt, type Version } from "./history.ts";
+import { checkCommit, compare, history, movedTo, readVersion, versionsAt, type Version } from "./history.ts";
 import { MANY, OutsideScanner, SETTLE_MS, changeKey, keyPaths, visible, type HeldChange, type OutsideChange } from "./outside.ts";
 import { ATTACHMENTS, checkFile, isAttachment, numbered } from "./files.ts";
 import { isHidden, isNote, locate, type Kind } from "./paths.ts";
@@ -239,7 +239,9 @@ export class Vault {
   version(version: Version) { return readVersion(this.git, version); }
   /** The note at a path as it was right after each commit, whatever it was called then. */
   versionsAt(path: string, commits: string[]) { return versionsAt(this.git, path, commits); }
-  compare(older: Version | null, newer: Version | { current: string } | null) { return compare(this.git, older, newer); }
+  /** Where a note that is no longer at this path was moved to, if Branchmark moved it. */
+  movedTo(path: string) { return movedTo(this.git, path); }
+  compare(older: Version | { current: string } | null, newer: Version | { current: string } | null) { return compare(this.git, older, newer); }
 
   async listTrash() {
     return (await this.#trash.list()).map(({ tree, tracked, ...item }) => {

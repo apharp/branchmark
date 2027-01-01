@@ -42,7 +42,7 @@ describe("MCP with an API token", () => {
     it(`${name} discovers and calls read_note`, async () => {
       const { client, transport } = make(frontier.token);
       await client.connect(transport);
-      expect((await client.listTools()).tools.map((t) => t.name)).toEqual(["list_tree", "search_notes", "read_note", "recent_changes", "get_note_history", "compare_revisions"]);
+      expect((await client.listTools()).tools.map((t) => t.name)).toEqual(["list_tree", "search_notes", "read_note", "get_note_outline", "get_note_links", "recent_changes", "get_note_history", "compare_revisions"]);
       const call = async (path: string) => {
         const result = await client.callTool({ name: "read_note", arguments: { path } });
         return JSON.parse((result.content as { text: string }[])[0]!.text);
@@ -117,7 +117,7 @@ describe("MCP editing", () => {
 
   it("finds a long note, reads one section and changes one line of it", async () => { // T05
     const { call, client, git, disk, commits, user } = await connect("edit");
-    expect((await client.listTools()).tools.map((t) => t.name)).toEqual(["list_tree", "search_notes", "read_note", "recent_changes", "get_note_history", "compare_revisions", "create_note", "edit_note"]);
+    expect((await client.listTools()).tools.map((t) => t.name)).toEqual(["list_tree", "search_notes", "read_note", "get_note_outline", "get_note_links", "recent_changes", "get_note_history", "compare_revisions", "create_note", "edit_note", "restore_revision"]);
     expect(await call("list_tree", {})).toEqual({ ok: true, entries: [{ path: "Projects", kind: "folder" }, { path: "Projects/Story.md", kind: "note" }] });
     const found = await call("search_notes", { query: "everyone age" });
     expect(found.results).toMatchObject([{ path: "Projects/Story.md" }]);
@@ -247,6 +247,117 @@ describe("MCP editing", () => {
     await client.close();
   });
 
+  it("puts a note back as a new change, after a dry run and only if it is unchanged", async () => {
+    const { call, client, vault, actor, git, disk, commits, user } = await connect("edit", true);
+    const first = "\uFEFFone\r\ntwo\n";
+    const made = await vault.save({ path: "Plan.md", expected: null, bytes: bytes(first), actor });
+    const edited = await vault.save({ path: "Plan.md", expected: made.revision, bytes: bytes("one\nthree\n"), actor });
+    await call("move_item", { path: "Plan.md", kind: "note", new_path: "Work/Plan.md", expected_revision: edited.revision });
+    const old = { path: "Work/Plan.md", commit_id: made.commit };
+    const before = commits();
+
+    const dry = await call("restore_revision", { ...old, dry_run: true });
+    expect(dry).toMatchObject({ ok: true, dry_run: true, changed: true, revision: edited.revision, previous_revision: edited.revision, restored_from: { commit_id: made.commit, path: "Plan.md" } });
+    expect(dry.diff).toBe("@@ -1,2 +1,2 @@\n-one\n-three\n+\uFEFFone\r\n+two\n");
+    expect(dry).not.toHaveProperty("commit_id");
+    expect(await call("restore_revision", old)).toMatchObject({ code: "INVALID_INPUT" });
+    for (const dry_run of [true, false]) expect(await call("restore_revision", { ...old, expected_revision: made.revision, dry_run })).toMatchObject({ code: "REVISION_CONFLICT", details: { revision: edited.revision } });
+    expect(await call("restore_revision", { ...old, commit_id: "0".repeat(40), dry_run: true })).toMatchObject({ code: "NOT_FOUND" });
+    expect(await call("restore_revision", { ...old, commit_id: git("rev-list", "--max-parents=0", "HEAD").trim(), dry_run: true })).toMatchObject({ code: "NOT_FOUND" });
+    expect(await call("restore_revision", { ...old, path: "Plan.md" })).toMatchObject({ code: "NOT_FOUND", details: { path: "Work/Plan.md" } });
+    expect(await call("restore_revision", { ...old, path: "../Plan.md" })).toMatchObject({ code: "PATH_INVALID" });
+    expect(await call("restore_revision", { path: "Work/Plan.md", commit_id: edited.commit, expected_revision: edited.revision })).toMatchObject({ ok: true, changed: false, diff: "" });
+    expect([commits(), disk("Work/Plan.md")]).toEqual([before, "one\nthree\n"]);
+
+    const head = git("rev-parse", "HEAD").trim();
+    const done = await call("restore_revision", { ...old, expected_revision: dry.revision, change_note: "Two was right" });
+    expect(done).toMatchObject({ ok: true, changed: true, revision: made.revision, previous_revision: edited.revision, diff: dry.diff });
+    expect(disk("Work/Plan.md")).toBe(first);
+    expect(git("rev-parse", "HEAD").trim()).toBe(done.commit_id);
+    expect(git("rev-parse", "HEAD^").trim()).toBe(head);
+    expect(git("log", "-1", "--format=%B")).toMatch(new RegExp(`^mcp \\(Claude\\): restore Work/Plan.md from ${made.commit.slice(0, 7)}\n[^]*Branchmark-User: ${user.id}`));
+    expect((await call("get_note_history", { path: "Work/Plan.md" })).changes[0]).toMatchObject({ action: "restored", change_note: "Two was right", commit_id: done.commit_id });
+
+    // A deleted note comes back from the change before the deletion.
+    await call("delete_item", { path: "Work/Plan.md", kind: "note", expected_revision: made.revision });
+    const [gone] = (await call("get_note_history", { path: "Work/Plan.md" })).changes;
+    expect(await call("restore_revision", { path: "Work/Plan.md", commit_id: gone.commit_id })).toMatchObject({ code: "NOT_FOUND", message: expect.stringContaining("previous_commit_id") });
+    const back = { path: "Work/Plan.md", commit_id: gone.previous_commit_id };
+    expect(await call("restore_revision", { ...back, expected_revision: made.revision })).toMatchObject({ code: "NOT_FOUND" });
+    expect(await call("restore_revision", { ...back, dry_run: true })).toMatchObject({ ok: true, changed: true, brings_back_deleted_note: true, revision: null });
+    expect(() => disk("Work/Plan.md")).toThrow();
+    expect(await call("restore_revision", back)).toMatchObject({ ok: true, changed: true, previous_revision: null, revision: made.revision });
+    expect(disk("Work/Plan.md")).toBe(first);
+
+    const stranger = await connect("edit");
+    expect(await stranger.call("restore_revision", { ...old, dry_run: true })).toMatchObject({ code: "NOT_FOUND" });
+    expect(await stranger.call("restore_revision", { path: "Projects/Story.md", commit_id: made.commit, dry_run: true })).toMatchObject({ code: "NOT_FOUND" });
+    await stranger.client.close();
+    await client.close();
+  });
+
+  it("lists headings with their place and length, without the text", async () => {
+    const { call, client, vault, actor } = await connect("read");
+    const outline = await call("get_note_outline", { path: "Projects/Story.md" });
+    expect(outline.headings.map((h: Json) => [h.level, h.heading_path])).toEqual([[1, ["Story"]], [2, ["Story", "Characters"]], [3, ["Story", "Characters", "Ann"]], [2, ["Story", "Places"]]]);
+    expect(JSON.stringify(outline)).not.toContain("word1");
+    for (const { heading_path, start_line, end_line, characters } of outline.headings.slice(1)) { // the first one is the whole note, too long for one answer
+      const part = await call("read_note", { path: "Projects/Story.md", section: heading_path });
+      expect(part, heading_path.join()).toMatchObject({ start_line, end_line, revision: outline.revision, total_lines: outline.total_lines });
+      expect(part.text).toHaveLength(characters);
+    }
+    expect(outline.headings[0]).toMatchObject({ start_line: 1, end_line: outline.total_lines, characters: outline.total_characters });
+    expect(outline.headings[1].characters_without_subsections).toBe("## Characters\r\n\r\nEveryone.\r\n\r\n".length);
+    expect(outline.headings[2]).not.toHaveProperty("characters_without_subsections");
+
+    await vault.save({ path: "Plain.md", expected: null, bytes: bytes("```\n# not one\n```\n"), actor });
+    expect(await call("get_note_outline", { path: "Plain.md" })).toMatchObject({ ok: true, headings: [], total_headings: 0, total_lines: 3 });
+    await vault.save({ path: "Empty.md", expected: null, bytes: bytes(""), actor });
+    expect(await call("get_note_outline", { path: "Empty.md" })).toMatchObject({ ok: true, headings: [], total_lines: 0, total_characters: 0 });
+    await vault.save({ path: "Many.md", expected: null, bytes: bytes(Array.from({ length: 450 }, (_, i) => `# ${i} ${"h".repeat(i === 7 ? 2_000 : 300)}\n`).join("")), actor });
+    const seen: Json[] = [];
+    for (let cursor: string | undefined, first = true; first || cursor; first = false) {
+      const page: Json = await call("get_note_outline", { path: "Many.md", ...(cursor && { cursor }) });
+      expect(JSON.stringify(page).length).toBeLessThan(45_000);
+      seen.push(...page.headings);
+      cursor = page.next_cursor;
+    }
+    expect(seen.map((h) => h.start_line)).toEqual(Array.from({ length: 450 }, (_, i) => i + 1));
+    expect(seen.filter((h) => h.heading_cut).map((h) => h.start_line)).toEqual([8]);
+    expect(await call("get_note_outline", { path: "Many.md", cursor: "450" })).toMatchObject({ code: "INVALID_INPUT" });
+    expect(await call("get_note_outline", { path: "None.md" })).toMatchObject({ code: "NOT_FOUND" });
+    await client.close();
+  });
+
+  it("lists links from and to a note, in its own vault only", async () => {
+    const { call, client, vault, actor, git } = await connect("read");
+    const add = (path: string, text: string) => vault.save({ path, expected: null, bytes: bytes(text), actor });
+    await add("Hub.md", "---\nup: \"[[Story]]\"\n---\nSee [[Story#Ann|her]] and [the story](Projects/Story.md).\n\n[[Nowhere]] and [web](https://x.example)\n\n[[nowhere]] `[[Code]]` [folder](Projects)\n");
+    await add("Other.md", Array.from({ length: 5 }, (_, i) => `${i} [[Hub]]\n`).join("") + "[[Story]]\n");
+    const hub = await call("get_note_links", { path: "Hub.md" });
+    expect(hub).toEqual({ ok: true, path: "Hub.md", revision: expect.any(String),
+      outgoing: [
+        { path: "Projects/Story.md", lines: [{ line: 2, text: 'up: "[[Story]]"' }, { line: 4, text: "See [[Story#Ann|her]] and [the story](Projects/Story.md)." }] },
+        { path: null, written: "Nowhere", lines: [{ line: 6, text: "[[Nowhere]] and [web](https://x.example)" }, { line: 8, text: expect.stringContaining("[[nowhere]]") }] },
+        { path: "Projects", lines: [{ line: 8, text: expect.any(String) }] }],
+      incoming: [{ path: "Other.md", lines: [0, 1, 2].map((i) => ({ line: i + 1, text: `${i} [[Hub]]` })), more_lines: true }] });
+    expect(await call("get_note_links", { path: "Projects/Story.md" })).toMatchObject({ outgoing: [], incoming: [{ path: "Hub.md" }, { path: "Other.md" }] });
+    const page = await call("get_note_links", { path: "Projects/Story.md", limit: 1 });
+    expect(page).toMatchObject({ incoming: [{ path: "Hub.md" }], next_cursor: "1" });
+    const last = await call("get_note_links", { path: "Projects/Story.md", limit: 1, cursor: page.next_cursor });
+    expect(last).toMatchObject({ incoming: [{ path: "Other.md" }] });
+    expect(last).not.toHaveProperty("next_cursor");
+    // Another program's change counts at once, for the note that was asked about.
+    writeFileSync(join(git("rev-parse", "--show-toplevel").trim(), "Other.md"), "[[Hub]]\n");
+    expect((await call("get_note_links", { path: "Other.md" })).outgoing).toEqual([{ path: "Hub.md", lines: [{ line: 1, text: "[[Hub]]" }] }]);
+    expect(await call("get_note_links", { path: "None.md" })).toMatchObject({ code: "NOT_FOUND" });
+    const stranger = await connect("read");
+    expect(await stranger.call("get_note_links", { path: "Hub.md" })).toMatchObject({ code: "NOT_FOUND" });
+    expect((await stranger.call("get_note_links", { path: "Projects/Story.md" })).incoming).toEqual([]);
+    await stranger.client.close();
+    await client.close();
+  });
+
   it("returns a long diff in parts, and shows a vault's history to no other token", async () => {
     const { call, client, vault, actor } = await connect("read");
     const text = Array.from({ length: 3_000 }, (_, i) => `line ${i + 1} ${"x".repeat(30)}\n`).join("");
@@ -313,7 +424,7 @@ describe("MCP editing", () => {
   it("moves and deletes notes and folders, for a token that allows it", async () => {
     const { call, client, vault, actor, disk, commits, user, git, token } = await connect("edit", true);
     const tools = (await client.listTools()).tools;
-    expect(tools.map((t) => t.name)).toEqual(["list_tree", "search_notes", "read_note", "recent_changes", "get_note_history", "compare_revisions", "create_note", "edit_note", "create_folder", "move_item", "delete_item"]);
+    expect(tools.map((t) => t.name)).toEqual(["list_tree", "search_notes", "read_note", "get_note_outline", "get_note_links", "recent_changes", "get_note_history", "compare_revisions", "create_note", "edit_note", "restore_revision", "create_folder", "move_item", "delete_item"]);
     expect(tools.find((t) => t.name === "delete_item")!.annotations).toMatchObject({ readOnlyHint: false, destructiveHint: true });
     const add = (path: string, text: string) => vault.save({ path, expected: null, bytes: bytes(text), actor });
     await add("Hub.md", "[[Ideas]] and [[Trip]]\n");

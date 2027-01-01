@@ -2,6 +2,7 @@ import { changesOf, grouped } from "../../shared/changes.ts";
 import { VaultError } from "../errors.ts";
 import type { RecentEntry } from "../vault/recent.ts";
 import { checkPath } from "../vault/paths.ts";
+import { revisionOf, type Actor, type Vault } from "../vault/vault.ts";
 import type { ReadableVault } from "../vault/vaults.ts";
 
 /** The most notes named for one change. */
@@ -9,6 +10,8 @@ const MAX_FILES = 10;
 /** How many saves one call looks through. People's saves are frequent, and those close together count as one change. */
 const MAX_SAVES = 1_000;
 const MAX_HISTORY = 10_000;
+/** The most of a diff that a tool which changes a note returns. */
+export const MAX_DIFF = 10_000;
 
 interface Range { since?: string | undefined; before?: string | undefined }
 
@@ -72,4 +75,27 @@ export async function compareRevisions(vault: Pick<ReadableVault, "versionsAt" |
   const { patch, binary } = await vault.compare(older, newer === undefined ? { current: path } : newer);
   return { patch, about: { path, older: { commit_id: older_commit_id, path: older?.path ?? null }, newer: newer === undefined ? { current: true, path } : { commit_id: newer_commit_id, path: newer?.path ?? null },
     same_text: !patch && !binary, ...(binary && { not_plain_text: true }) } };
+}
+
+/** Puts a note back to how it was right after a commit, as a new commit. Without `dry_run`, the caller must know the note as it is now. */
+export async function restoreRevision(vault: Vault, { path, commit_id, expected_revision, dry_run, change_note, actor }:
+  { path: string; commit_id: string; expected_revision?: string | undefined; dry_run: boolean; change_note?: string | undefined; actor: Actor }) {
+  const now = await vault.read(path).then(({ revision }) => revision, (e) => { if (e instanceof VaultError && e.code === "NOT_FOUND") return null; throw e; });
+  if (now === null) {
+    const moved = await vault.movedTo(path);
+    if (moved !== null) throw new VaultError("NOT_FOUND", "That note was moved. Use its present path.", { path: moved });
+    if (expected_revision !== undefined) throw new VaultError("NOT_FOUND", "There is no note at that path now. To bring back a deleted one, leave out expected_revision.");
+  } else if (expected_revision === undefined) {
+    if (!dry_run) throw new VaultError("INVALID_INPUT", "Send the note's present revision as expected_revision. A dry run or read_note returns it.");
+  } else if (expected_revision !== now) {
+    throw new VaultError("REVISION_CONFLICT", "The note changed since you read it. Look at it again before restoring.", { revision: now });
+  }
+  const [version] = await vault.versionsAt(path, [commit_id]);
+  if (!version) throw new VaultError("NOT_FOUND", "There was no note at that path after that commit. To undo a deletion, use the previous_commit_id of that change.");
+  const { patch, binary } = await vault.compare(now === null ? null : { current: path }, version);
+  const about = { path, restored_from: { commit_id, path: version.path }, dry_run, ...(now === null && { brings_back_deleted_note: true }), previous_revision: now };
+  const difference = { diff: patch.slice(0, MAX_DIFF), ...(patch.length > MAX_DIFF && { diff_truncated: true }), ...(binary && { not_plain_text: true }) };
+  if (dry_run) return { ...about, changed: now === null || now !== revisionOf(await vault.version(version)), revision: now, ...difference };
+  const { changed, revision, commit } = await vault.restoreVersion({ path, version, expected: now, actor, reason: change_note });
+  return { ...about, changed, revision, ...(changed && { commit_id: commit }), ...difference };
 }
