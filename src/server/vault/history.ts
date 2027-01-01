@@ -1,3 +1,4 @@
+import { readFile } from "node:fs/promises";
 import { VaultError } from "../errors.ts";
 import type { Git } from "../git/git.ts";
 import { checkPath, locate } from "./paths.ts";
@@ -132,6 +133,13 @@ export async function versionsAt(git: Git, path: string, commits: string[]): Pro
   }));
 }
 
+/** Where a note that is no longer at this path was moved to, if Branchmark moved it. */
+export async function movedTo(git: Git, path: string): Promise<string | null> {
+  const [last] = await log(git, "HEAD", path, 1);
+  const other = last?.status === "D" ? await otherEnd(git, last, path) : null;
+  return other && !other.guessed ? other.path : null;
+}
+
 /** Finds a version's blob. Only commits in the vault's own history count. */
 async function blobOf(git: Git, { commit, path }: Version): Promise<string> {
   checkPath(path, "note");
@@ -144,13 +152,20 @@ async function blobOf(git: Git, { commit, path }: Version): Promise<string> {
 export const readVersion = async (git: Git, version: Version) =>
   (await git.raw(["cat-file", "blob", await blobOf(git, version)])).stdout;
 
-/** Line changes between two versions, or up to the note on disk. Null stands for no note. */
-export async function compare(git: Git, older: Version | null, newer: Version | { current: string } | null) {
+type Side = Version | { current: string } | null;
+/** Line changes between two versions, or up to or from the note on disk. Null stands for no note. */
+export async function compare(git: Git, older: Side, newer: Side) {
   const empty = () => git.text(["hash-object", "-w", "--stdin"], { input: "" });
-  const a = older ? await blobOf(git, older) : await empty();
+  const onDisk = async (path: string) => {
+    const { file, exists } = await locate(git.root, path, "note");
+    if (!exists) throw new VaultError("NOT_FOUND", "There is no note at that path.");
+    return file;
+  };
+  // Git compares a file on disk only as the newer side, so as the older one it is stored first.
+  const a = !older ? await empty() : "current" in older ? await git.text(["hash-object", "-w", "--no-filters", "--stdin"], { input: await readFile(await onDisk(older.current)) }) : await blobOf(git, older);
   let b: string[];
   if (newer && "current" in newer) {
-    if (!(await locate(git.root, newer.current, "note")).exists) throw new VaultError("NOT_FOUND", "There is no note at that path.");
+    await onDisk(newer.current);
     b = ["--", newer.current];
   } else b = [newer ? await blobOf(git, newer) : await empty()];
   const patch = (await git.raw(["diff", "--no-ext-diff", "--no-textconv", "--no-color", a, ...b])).stdout.toString();

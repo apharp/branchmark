@@ -108,11 +108,14 @@ The `OIDC_` settings in `.env` are something else. They let people sign in to Br
 | `list_tree` | Lists folders and notes | |
 | `search_notes` | Searches names, headings, tags and text | |
 | `read_note` | Reads a note, a section or some lines | |
+| `get_note_outline` | Lists a note's headings, with where each section is and how long, without the text | |
+| `get_note_links` | Lists what a note links to and which notes link to it, with those lines | |
 | `recent_changes` | Lists what was created, edited, moved or deleted, in the whole vault or one folder, and since when you like | |
 | `get_note_history` | Lists one note's changes, also from before it was renamed | |
 | `compare_revisions` | Shows what changed in a note between two points in its history, or since one of them | |
 | `create_note` | Makes a new note. Never replaces one | Editing |
 | `edit_note` | Makes one small change to a note | Editing |
+| `restore_revision` | Puts a note back to how it was at a point in its history, as a new change. Brings back a deleted note too | Editing |
 | `create_folder` | Makes an empty folder | Moving and deleting |
 | `move_item` | Moves or renames a note or folder, and updates links to it | Moving and deleting |
 | `delete_item` | Puts a note or folder in the trash | Moving and deleting |
@@ -120,6 +123,7 @@ The `OIDC_` settings in `.env` are something else. They let people sign in to Br
 - An app can open one vault. For another vault, connect it again or make another token.
 - An app that may edit can change any note in that vault. Every change is in History and can be undone.
 - An app that may only read can also read the vault's history. That includes older versions of notes, and notes that were deleted.
+- An app can put a whole note back to an older version only if it knows the note as it is now. What it replaces stays in History. A deleted note that an app brings back this way also stays in the trash, until you empty it.
 - When an app changes something, it can add a short note that says why. The note is kept in the Git commit, and other apps see it in the history. The web app does not show it yet.
 - Several saves of one note within 30 minutes of each other are listed as one change, unless one of them says why it was made.
 - Nothing an app deletes is gone. You can restore it from the trash, and only a person can empty the trash.

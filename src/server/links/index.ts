@@ -12,6 +12,8 @@ import type { Connections, NoteLink } from "./parse.ts";
 /** One line of a note with a link in it. */
 export interface LinkLine { /** Counted from 1. */ line: number; text: string }
 export interface Backlink { path: string; lines: LinkLine[] }
+/** What a note links to. The path is null when the link leads to no file. */
+export interface Outgoing { path: string | null; /** The link's target as it is written the first time. */ written: string; lines: LinkLine[] }
 export interface BrokenLink extends LinkLine { path: string; kind: NoteLink["kind"]; /** The file it names, as a path. */ target: string }
 export interface Suggestion { path: string; /** What to write between the brackets. */ text: string }
 
@@ -118,7 +120,7 @@ export class LinkIndex {
   }
 
   /** The notes that link to a file, in alphabetical order. */
-  async backlinks(path: string, limit = 200): Promise<{ notes: Backlink[]; more: boolean }> {
+  async backlinks(path: string, limit = 200, offset = 0): Promise<{ notes: Backlink[]; more: boolean }> {
     await this.refresh();
     const names = this.#names;
     const found: { path: string; links: NoteLink[] }[] = [];
@@ -127,11 +129,35 @@ export class LinkIndex {
       if (here.length) found.push({ path: note, links: here });
     }
     found.sort((a, b) => (a.path < b.path ? -1 : 1));
-    const notes = await Promise.all(found.slice(0, limit).map(async ({ path, links }) => {
+    const notes = await Promise.all(found.slice(offset, offset + limit).map(async ({ path, links }) => {
       const lines = await this.#lines(path, links.slice(0, 20));
       return { path, lines: lines.filter((l, i) => l.line !== lines[i - 1]?.line) };
     }));
-    return { notes, more: found.length > limit };
+    return { notes, more: found.length > offset + limit };
+  }
+
+  /** What a note links to, in the order of the note. Links is null when they could not be worked out. */
+  async outgoing(path: string, limit = 200, offset = 0): Promise<{ links: Outgoing[] | null; more: boolean }> {
+    await this.refresh();
+    // Another program may have changed it since the last look at the disk.
+    if ((await this.#read(path))?.revision !== this.#notes.get(path)?.revision) await this.refresh(true);
+    const entry = this.#notes.get(path);
+    if (!entry) throw new VaultError("NOT_FOUND", "There is no note at that path.");
+    if (!entry.links) return { links: null, more: false };
+    const found = new Map<string, { path: string | null; written: string; links: NoteLink[] }>();
+    for (const link of entry.links) {
+      const to = this.#names.find(link, path);
+      const key = to === null ? `missing ${fold(link.path)}` : `file ${to}`;
+      const same = found.get(key);
+      if (same) same.links.push(link); else found.set(key, { path: to, written: link.path, links: [link] });
+    }
+    const page = [...found.values()].slice(offset, offset + limit).map((g) => ({ ...g, links: g.links.slice(0, 20) }));
+    const lines = await this.#lines(path, page.flatMap((g) => g.links));
+    let at = 0;
+    return { links: page.map(({ links, ...about }) => {
+      const here = lines.slice(at, at += links.length);
+      return { ...about, lines: here.filter((l, i) => l.line !== here[i - 1]?.line) };
+    }), more: found.size > offset + limit };
   }
 
   /** Links that lead to no file, and notes whose links could not be worked out. */
