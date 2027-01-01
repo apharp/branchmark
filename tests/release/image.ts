@@ -5,6 +5,7 @@ import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { connect } from "node:tls";
 import { chromium } from "@playwright/test";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 
@@ -114,6 +115,11 @@ async function check(url: string, { id, token }: { id: string; token: string }, 
   assert.equal((await browser.ok("GET", `${vault}/notes?path=Deleted.md`)).content, "bring me back");
 }
 
+const handshake = (port: number) => new Promise<void>((resolve, reject) => {
+  const socket = connect({ host: "127.0.0.1", port, servername: "notes.localhost", rejectUnauthorized: false, timeout: 5_000 }, () => { socket.destroy(); resolve(); });
+  socket.on("error", reject).on("timeout", () => socket.destroy(new Error("The proxy does not answer.")));
+});
+
 async function compose() {
   const top = mkdtempSync(join(tmpdir(), "branchmark-release-"));
   const port = 20_000 + Math.floor(Math.random() * 20_000);
@@ -138,7 +144,11 @@ async function compose() {
   const up = async (name: string) => {
     docker(name, "up", "-d", "--build", "--wait");
     for (let i = 0; ; i++) {
-      try { writeFileSync(join(top, "ca.crt"), docker(name, "exec", "proxy", "cat", "/data/caddy/pki/authorities/local/root.crt")); return; } catch (error) { if (i === 40) throw error; await sleep(250); }
+      try { writeFileSync(join(top, "ca.crt"), docker(name, "exec", "proxy", "cat", "/data/caddy/pki/authorities/local/root.crt")); break; } catch (error) { if (i === 40) throw error; await sleep(250); }
+    }
+    // The proxy makes the site's own certificate a moment after that one, and refuses connections until then.
+    for (let i = 0; ; i++) {
+      try { await handshake(port); return; } catch (error) { if (i === 40) throw error; await sleep(250); }
     }
   };
   const admin = "src/server/admin.ts";
